@@ -12,6 +12,7 @@ class AllPlayerLabels {
   final String optionEnabled;
   final String optionDisabled;
   final String error;
+  final String resumeFrom;
 
   /// Labels displayed in the video player progress bar and when an error occurs
   const AllPlayerLabels({
@@ -28,5 +29,6 @@ class AllPlayerLabels {
     this.quality = 'Quality',
     this.optionEnabled = 'on',
     this.optionDisabled = 'off',
+    this.resumeFrom = 'Resume from',
   });
 }

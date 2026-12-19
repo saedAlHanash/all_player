@@ -41,8 +41,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
 
   // YouTube iframe: last known position / duration, for resume.
   StreamSubscription<YoutubeVideoState>? _iframeStateSub;
+  StreamSubscription<YoutubePlayerValue>? _iframeValueSub;
   Duration? _iframePosition;
   Duration _iframeDuration = Duration.zero;
+  Timer? _resumePromptTimer;
+  Duration? _pendingResumePosition;
+  static const _resumePromptDuration = Duration(seconds: 5);
 
   int doubleTapForwardSeconds = 10;
   VoidCallback? onVideoQualityChanged;
@@ -156,22 +160,25 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       final key = _cacheKey;
       final resumeAt =
           key != null && playerConfig.resumePlayback ? await AllPlayerCache.position(key) : null;
+      _pendingResumePosition =
+          (resumeAt != null && resumeAt.inSeconds >= 3) ? resumeAt : null;
       youtubeIframeController = YoutubePlayerController.fromVideoId(
         videoId: videoId,
         autoPlay: playerConfig.autoPlay,
-        startSeconds: resumeAt == null ? null : resumeAt.inMilliseconds / 1000,
         params: playVideoFrom.youtubeParams ??
-            const YoutubePlayerParams(
+            YoutubePlayerParams(
               mute: false,
               enableCaption: false,
               strictRelatedVideos: false,
               showControls: true,
               showFullscreenButton: true,
+              privacyEnhancedMode: false,
             ),
       );
       if (playerConfig.wakelockEnabled) {
         unawaited(WakelockPlus.enable().catchError((_) {}));
       }
+      _listenIframeValue();
       _listenIframeProgress();
       emit(state.copyWith(
         playerStatus: AllPlayerStatus.playing,
@@ -198,6 +205,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
         case AllPlayerType.vimeo:
         case AllPlayerType.vimeoPrivateVideos:
         case AllPlayerType.dailymotion:
+        case AllPlayerType.odysee:
           videoCtr = _createNetworkController(url, quality: state.currentQuality);
         case AllPlayerType.asset:
           videoCtr = VideoPlayerController.asset(
@@ -259,6 +267,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       case AllPlayerType.youtube:
       case AllPlayerType.vimeo:
       case AllPlayerType.dailymotion:
+      case AllPlayerType.odysee:
         return true;
       default:
         return false;
@@ -273,6 +282,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       case AllPlayerType.youtube:
       case AllPlayerType.vimeo:
       case AllPlayerType.dailymotion:
+      case AllPlayerType.odysee:
         return const {};
       default:
         return playVideoFrom.httpHeaders;
@@ -408,6 +418,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
               : VideoApis.getDailymotionVideoQualityM3U8Urls(videoId, onThumbnail: _onThumbnail),
         );
         return _pickQualityUrl(urls);
+      case AllPlayerType.odysee:
+        final lbryUri = playVideoFrom.dataSource?.odyseeLbryUri ?? playVideoFrom.dataSource!;
+        final urls = await _cachedStreams(
+          () => VideoApis.getOdyseeVideoQualityUrls(lbryUri, onThumbnail: _onThumbnail),
+        );
+        return _pickQualityUrl(urls);
       case AllPlayerType.asset:
       case AllPlayerType.file:
       case AllPlayerType.youtubeIframe:
@@ -473,6 +489,23 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     ));
   }
 
+  void _listenIframeValue() {
+    final ctr = youtubeIframeController;
+    if (ctr == null) return;
+    unawaited(_iframeValueSub?.cancel());
+    PlayerState? lastState;
+    YoutubeError? lastError;
+    _iframeValueSub = ctr.stream.listen((v) {
+      if (v.playerState != lastState || v.error != lastError || v.loadError != null) {
+        lastState = v.playerState;
+        lastError = v.error;
+        allPlayerLog(
+          'YouTube IFrame state=${v.playerState} error=${v.error} loadError=${v.loadError?.description} time=${ctr.currentTime.toStringAsFixed(1)}s',
+        );
+      }
+    });
+  }
+
   /// Tracks the iframe player's position so it can be saved for resume.
   void _listenIframeProgress() {
     final ctr = youtubeIframeController;
@@ -481,6 +514,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     var askedDuration = false;
     _iframeStateSub = ctr.videoStateStream.listen((s) async {
       if (s.position <= Duration.zero) return;
+      if (_pendingResumePosition != null) {
+        if (state.resumePromptPosition == null) {
+          _showResumePrompt(_pendingResumePosition!);
+        }
+        return;
+      }
       _iframePosition = s.position;
       if (!askedDuration) {
         askedDuration = true;
@@ -493,6 +532,41 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     });
   }
 
+  void _showResumePrompt(Duration position) {
+    if (isClosed) return;
+    _resumePromptTimer?.cancel();
+    emit(state.copyWith(resumePromptPosition: position));
+    _resumePromptTimer = Timer(_resumePromptDuration, dismissResumePrompt);
+  }
+
+  /// Seeks the YouTube iframe player to the cached resume position.
+  void acceptResumePrompt() {
+    _resumePromptTimer?.cancel();
+    _resumePromptTimer = null;
+    final target = _pendingResumePosition ?? state.resumePromptPosition;
+    _pendingResumePosition = null;
+    if (!isClosed && state.resumePromptPosition != null) {
+      emit(state.copyWith(clearResumePrompt: true));
+    }
+    if (target != null && target.inSeconds > 0) {
+      youtubeIframeController?.seekTo(
+        seconds: target.inSeconds.toDouble(),
+        allowSeekAhead: true,
+      );
+      youtubeIframeController?.playVideo();
+    }
+  }
+
+  /// Hides the resume prompt and continues playback from the beginning.
+  void dismissResumePrompt() {
+    _resumePromptTimer?.cancel();
+    _resumePromptTimer = null;
+    _pendingResumePosition = null;
+    if (!isClosed && state.resumePromptPosition != null) {
+      emit(state.copyWith(clearResumePrompt: true));
+    }
+  }
+
   /// Persists the position (throttled unless [force]) so the video can resume.
   void _savePosition({bool force = false}) {
     final key = _cacheKey;
@@ -501,6 +575,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     final Duration position;
     final Duration duration;
     if (isIframe) {
+      if (_pendingResumePosition != null) return;
       final p = _iframePosition;
       if (p == null) return;
       position = p;
@@ -867,8 +942,13 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     videoCtr?.removeListener(_videoListener);
     await videoCtr?.dispose();
     videoCtr = null;
+    _resumePromptTimer?.cancel();
+    _resumePromptTimer = null;
+    _pendingResumePosition = null;
     await _iframeStateSub?.cancel();
     _iframeStateSub = null;
+    await _iframeValueSub?.cancel();
+    _iframeValueSub = null;
     _iframePosition = null;
     _iframeDuration = Duration.zero;
     youtubeIframeController?.close();
@@ -895,8 +975,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     _leftDoubleTapTimer?.cancel();
     _rightDoubleTapTimer?.cancel();
     _hoverOverlayTimer?.cancel();
+    _resumePromptTimer?.cancel();
+    _resumePromptTimer = null;
     _savePosition(force: true);
+    _pendingResumePosition = null;
     unawaited(_iframeStateSub?.cancel());
+    unawaited(_iframeValueSub?.cancel());
     videoCtr?.removeListener(_videoListener);
     videoCtr?.dispose();
     youtubeIframeController?.close();

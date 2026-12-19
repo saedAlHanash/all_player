@@ -20,6 +20,7 @@ class AllPlayerState {
   final String? errorMessage;
   final String? playingVideoUrl;
   final String? thumbnailUrl;
+  final Duration? resumePromptPosition;
 
   const AllPlayerState({
     this.playerStatus = AllPlayerStatus.loading,
@@ -40,6 +41,7 @@ class AllPlayerState {
     this.errorMessage,
     this.playingVideoUrl,
     this.thumbnailUrl,
+    this.resumePromptPosition,
   });
 
   AllPlayerState copyWith({
@@ -61,6 +63,8 @@ class AllPlayerState {
     String? errorMessage,
     String? playingVideoUrl,
     String? thumbnailUrl,
+    Duration? resumePromptPosition,
+    bool clearResumePrompt = false,
   }) {
     return AllPlayerState(
       playerStatus: playerStatus ?? this.playerStatus,
@@ -81,6 +85,8 @@ class AllPlayerState {
       errorMessage: errorMessage ?? this.errorMessage,
       playingVideoUrl: playingVideoUrl ?? this.playingVideoUrl,
       thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
+      resumePromptPosition:
+          clearResumePrompt ? null : (resumePromptPosition ?? this.resumePromptPosition),
     );
   }
 }

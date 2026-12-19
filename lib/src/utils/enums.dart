@@ -14,6 +14,7 @@ enum AllPlayerType {
   youtube,
   youtubeIframe,
   dailymotion,
+  odysee,
   vimeoPrivateVideos,
 }
 
@@ -21,6 +22,7 @@ enum VideoPlatform {
   youtube,
   dailymotion,
   vimeo,
+  odysee,
   network,
   unknown,
   ;
@@ -30,6 +32,8 @@ enum VideoPlatform {
   bool get isDailymotion => this == dailymotion;
 
   bool get isVimeo => this == vimeo;
+
+  bool get isOdysee => this == odysee;
 
   bool get isNetwork => this == network;
 
@@ -184,6 +188,39 @@ extension VideoPlatformDetector on String {
     return trimmed;
   }
 
+  /// Converts an Odysee share/embed/download URL or `lbry://` URI into a
+  /// normalized `lbry://` URI suitable for Odysee's JSON-RPC proxy.
+  String? get odyseeLbryUri {
+    final trimmed = trim();
+    if (trimmed.isEmpty) return null;
+
+    if (trimmed.toLowerCase().startsWith('lbry://')) {
+      return trimmed.replaceAll(':', '#').replaceFirst('lbry#//', 'lbry://');
+    }
+
+    try {
+      final uri = Uri.tryParse(trimmed);
+      if (uri != null && uri.host.toLowerCase().contains('odysee.com')) {
+        final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (segments.isEmpty) return null;
+
+        // Handle $/download/<name>/<claim_id> and $/embed/<name>/<claim_id>
+        if (segments.length >= 3 &&
+            segments[0] == r'$' &&
+            (segments[1] == 'download' || segments[1] == 'embed')) {
+          final name = Uri.decodeComponent(segments[2]);
+          final claimId = segments.length >= 4 ? Uri.decodeComponent(segments[3]) : '';
+          return claimId.isNotEmpty ? 'lbry://$name#$claimId' : 'lbry://$name';
+        }
+
+        final path = segments.map((s) => Uri.decodeComponent(s).replaceAll(':', '#')).join('/');
+        return 'lbry://$path';
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
   /// Automatically detects the platform and safely extracts the video ID.
   /// If unknown or direct network URL, returns the original string.
   String? get getVideoId {
@@ -195,6 +232,8 @@ extension VideoPlatformDetector on String {
         return vimeoVideoId;
       case VideoPlatform.dailymotion:
         return dailymotionVideoId;
+      case VideoPlatform.odysee:
+        return odyseeLbryUri;
       case VideoPlatform.network:
       case VideoPlatform.unknown:
         return this;
@@ -216,6 +255,9 @@ extension VideoPlatformDetector on String {
     }
     if (lower.contains('dailymotion.com') || lower.contains('dai.ly')) {
       return VideoPlatform.dailymotion;
+    }
+    if (lower.contains('odysee.com') || lower.startsWith('lbry://')) {
+      return VideoPlatform.odysee;
     }
 
     // 2. Direct video file extensions

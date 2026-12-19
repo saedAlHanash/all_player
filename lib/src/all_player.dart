@@ -89,7 +89,7 @@ class _AllPlayerState extends State<AllPlayer> {
       child: BlocBuilder<AllPlayerController, AllPlayerState>(
         builder: (context, state) {
           if (widget.controller.isIframe) {
-            return _buildIframePlayer();
+            return _buildIframePlayer(state);
           }
 
           double frameAspectRatio = widget.frameAspectRatio;
@@ -121,20 +121,95 @@ class _AllPlayerState extends State<AllPlayer> {
     );
   }
 
-  Widget _buildIframePlayer() {
+  Widget _buildIframePlayer(AllPlayerState state) {
     if (widget.controller.youtubeIframeController == null) {
       return Center(child: _buildLoading());
     }
+    final resumePos = state.resumePromptPosition;
     return Center(
       child: ColoredBox(
         color: widget.backgroundColor ?? Colors.black,
         child: AspectRatio(
           aspectRatio: widget.frameAspectRatio,
-          child: YoutubePlayer(
-            controller: widget.controller.youtubeIframeController!,
-            aspectRatio: widget.videoAspectRatio,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: YoutubePlayer(
+                  controller: widget.controller.youtubeIframeController!,
+                  aspectRatio: widget.videoAspectRatio,
+                ),
+              ),
+              Positioned(
+                right: 12,
+                bottom: 52,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 250),
+                  child: resumePos == null
+                      ? const SizedBox.shrink()
+                      : _buildResumePrompt(resumePos),
+                ),
+              ),
+            ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildResumePrompt(Duration position) {
+    final formatted = widget.controller.calculateVideoDuration(position);
+    return Material(
+      key: const ValueKey('all_player_resume_prompt'),
+      color: Colors.black.withValues(alpha: 0.85),
+      borderRadius: BorderRadius.circular(24),
+      elevation: 4,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: const BorderRadius.horizontal(left: Radius.circular(24)),
+            onTap: widget.controller.acceptResumePrompt,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 12, right: 8, top: 8, bottom: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '${widget.playerLabels.resumeFrom} $formatted',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Container(
+            width: 1,
+            height: 16,
+            color: Colors.white24,
+          ),
+          InkWell(
+            borderRadius: const BorderRadius.horizontal(right: Radius.circular(24)),
+            onTap: widget.controller.dismissResumePrompt,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Icon(
+                Icons.close_rounded,
+                color: Colors.white70,
+                size: 16,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

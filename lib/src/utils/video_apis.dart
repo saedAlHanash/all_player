@@ -158,6 +158,91 @@ class VideoApis {
 
   //endregion
 
+  //region Odysee
+  static const String _odyseeProxyUrl = 'https://api.na-backend.odysee.com/api/v1/proxy';
+
+  static Future<Map<String, dynamic>> _odyseeRpc(
+    String method,
+    Map<String, dynamic> params,
+  ) async {
+    final response = await http.post(
+      Uri.parse(_odyseeProxyUrl),
+      headers: const {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      body: jsonEncode({
+        'jsonrpc': '2.0',
+        'method': method,
+        'params': params,
+        'id': 1,
+      }),
+    );
+    if (response.statusCode != 200) {
+      throw Exception('Odysee $method failed with HTTP ${response.statusCode}');
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  static Future<List<VideoQalityUrls>?> getOdyseeVideoQualityUrls(
+    String urlOrUri, {
+    void Function(String thumbnailUrl)? onThumbnail,
+  }) async {
+    final lbryUri = urlOrUri.odyseeLbryUri ?? urlOrUri;
+    try {
+      // 1. Resolve claim metadata (thumbnail, resolution, permanent_url).
+      final resolveJson = await _odyseeRpc('resolve', {
+        'urls': [lbryUri],
+      });
+      final resolveResult = resolveJson['result'] as Map<String, dynamic>?;
+      final claim = resolveResult?[lbryUri] as Map<String, dynamic>? ??
+          (resolveResult?.values.isNotEmpty == true
+              ? resolveResult!.values.first as Map<String, dynamic>?
+              : null);
+
+      final claimError = claim?['error'] as Map<String, dynamic>?;
+      if (claimError != null) {
+        throw Exception(claimError['text'] ?? 'Odysee claim could not be resolved');
+      }
+
+      final value = claim?['value'] as Map<String, dynamic>?;
+      final thumbnail = (value?['thumbnail'] as Map<String, dynamic>?)?['url']?.toString();
+      if (thumbnail != null && thumbnail.isNotEmpty) {
+        onThumbnail?.call(thumbnail);
+      }
+
+      final videoMeta = value?['video'] as Map<String, dynamic>?;
+      final height = int.tryParse('${videoMeta?['height']}') ?? 0;
+      final defaultQuality = height >= 360 ? height : 720;
+      final targetUri = claim?['permanent_url']?.toString() ?? lbryUri;
+
+      // 2. Request the clean direct streaming URL via `get`.
+      final getJson = await _odyseeRpc('get', {'uri': targetUri});
+      final getError = getJson['error'] as Map<String, dynamic>?;
+      if (getError != null) {
+        throw Exception(getError['message'] ?? 'Odysee stream URL unavailable');
+      }
+      final getResult = getJson['result'] as Map<String, dynamic>?;
+      final streamingUrl = getResult?['streaming_url']?.toString();
+      if (streamingUrl == null || streamingUrl.isEmpty) {
+        return [];
+      }
+
+      if (streamingUrl.toLowerCase().contains('.m3u8')) {
+        final m3u8Response = await http.get(Uri.parse(streamingUrl));
+        final parsed = m3u8Response.body.parseHlsMasterPlaylist();
+        if (parsed.isNotEmpty) return parsed;
+      }
+
+      return [VideoQalityUrls(quality: defaultQuality, url: streamingUrl)];
+    } catch (error) {
+      _handleApiError('Odysee', error);
+      rethrow;
+    }
+  }
+
+  //endregion
+
   static void _handleApiError(String platform, Object error) {
     if (error.toString().contains('XMLHttpRequest')) {
       log(

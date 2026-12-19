@@ -42,6 +42,8 @@ class PlayVideoFrom {
         return 'vimeo:$id';
       case AllPlayerType.dailymotion:
         return 'dailymotion:$id';
+      case AllPlayerType.odysee:
+        return 'odysee:$id';
       case AllPlayerType.network:
         return 'url:$id';
       case AllPlayerType.asset:
@@ -134,6 +136,16 @@ class PlayVideoFrom {
         return PlayVideoFrom.dailymotion(
           videoId,
           token: token,
+          formatHint: formatHint,
+          closedCaptionFile: closedCaptionFile,
+          videoPlayerOptions: videoPlayerOptions,
+          httpHeaders: httpHeaders,
+          title: title,
+          thumbnail: thumbnail,
+        );
+      case VideoPlatform.odysee:
+        return PlayVideoFrom.odysee(
+          dataSource,
           formatHint: formatHint,
           closedCaptionFile: closedCaptionFile,
           videoPlayerOptions: videoPlayerOptions,
@@ -335,6 +347,29 @@ class PlayVideoFrom {
       playerType: AllPlayerType.dailymotion,
       dataSource: videoId,
       token: token,
+      formatHint: formatHint,
+      closedCaptionFile: closedCaptionFile,
+      videoPlayerOptions: videoPlayerOptions,
+      httpHeaders: httpHeaders,
+      title: title,
+      thumbnail: thumbnail,
+    );
+  }
+
+  /// Plays an Odysee / LBRY video from a share, embed, download, or `lbry://` URL.
+  factory PlayVideoFrom.odysee(
+    String dataSource, {
+    VideoFormat? formatHint,
+    Future<ClosedCaptionFile>? closedCaptionFile,
+    VideoPlayerOptions? videoPlayerOptions,
+    Map<String, String> httpHeaders = const {},
+    String? title,
+    String? thumbnail,
+  }) {
+    final lbryUri = dataSource.odyseeLbryUri ?? dataSource;
+    return PlayVideoFrom._(
+      playerType: AllPlayerType.odysee,
+      dataSource: lbryUri,
       formatHint: formatHint,
       closedCaptionFile: closedCaptionFile,
       videoPlayerOptions: videoPlayerOptions,
