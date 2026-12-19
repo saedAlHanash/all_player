@@ -13,6 +13,7 @@ enum AllPlayerType {
   vimeo,
   youtube,
   youtubeIframe,
+  youtubeWebView,
   rumbleIframe,
   dailymotion,
   odysee,
@@ -47,11 +48,14 @@ enum VideoPlatform {
 enum YoutubePlayMode {
   player,
   iframe,
+  webview,
   ;
 
   bool get isPlayer => this == player;
 
   bool get isIframe => this == iframe;
+
+  bool get isWebView => this == webview;
 }
 
 extension VideoPlatformDetector on String {

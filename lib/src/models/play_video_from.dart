@@ -36,6 +36,7 @@ class PlayVideoFrom {
     switch (playerType) {
       case AllPlayerType.youtube:
       case AllPlayerType.youtubeIframe:
+      case AllPlayerType.youtubeWebView:
         return 'youtube:$id';
       case AllPlayerType.vimeo:
       case AllPlayerType.vimeoPrivateVideos:
@@ -101,7 +102,13 @@ class PlayVideoFrom {
     switch (platform) {
       case VideoPlatform.youtube:
         final videoId = dataSource.youtubeVideoId ?? dataSource;
-        if (preferYoutubeMode.isIframe) {
+        if (preferYoutubeMode.isWebView) {
+          return PlayVideoFrom.youtubeWebView(
+            videoId,
+            title: title,
+            thumbnail: thumbnail,
+          );
+        } else if (preferYoutubeMode.isIframe) {
           return PlayVideoFrom.youtubeIframe(
             videoId,
             params: youtubeParams,
@@ -335,6 +342,26 @@ class PlayVideoFrom {
       playerType: AllPlayerType.youtubeIframe,
       dataSource: videoId,
       youtubeParams: params,
+      title: title,
+      thumbnail: thumbnail,
+    );
+  }
+
+  /// Plays YouTube directly inside a locked WebView using `youtube-nocookie.com/embed`.
+  ///
+  /// Hides the YouTube logo, share/copy-link button, title bar, and suggested
+  /// video overlays, blocks external navigation and long-press menus, and
+  /// bridges playback controls (`play`, `pause`, `seekTo`, `setVolume`,
+  /// `setVideoPlayback`) to the HTML5 `<video>` element via JavaScript.
+  factory PlayVideoFrom.youtubeWebView(
+    String videoIdOrUrl, {
+    String? title,
+    String? thumbnail,
+  }) {
+    final videoId = videoIdOrUrl.youtubeVideoId ?? videoIdOrUrl;
+    return PlayVideoFrom._(
+      playerType: AllPlayerType.youtubeWebView,
+      dataSource: videoId,
       title: title,
       thumbnail: thumbnail,
     );

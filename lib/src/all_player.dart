@@ -124,10 +124,14 @@ class _AllPlayerState extends State<AllPlayer> {
 
   Widget _buildIframePlayer(AllPlayerState state) {
     final isRumble = widget.controller.isRumbleIframe;
+    final isYoutubeWebView = widget.controller.isYoutubeWebView;
     if (isRumble && widget.controller.rumbleWebViewController == null) {
       return Center(child: _buildLoading());
     }
-    if (!isRumble && widget.controller.youtubeIframeController == null) {
+    if (isYoutubeWebView && widget.controller.youtubeWebViewController == null) {
+      return Center(child: _buildLoading());
+    }
+    if (!isRumble && !isYoutubeWebView && widget.controller.youtubeIframeController == null) {
       return Center(child: _buildLoading());
     }
     final resumePos = state.resumePromptPosition;
@@ -143,10 +147,14 @@ class _AllPlayerState extends State<AllPlayer> {
                     ? WebViewWidget(
                         controller: widget.controller.rumbleWebViewController!,
                       )
-                    : YoutubePlayer(
-                        controller: widget.controller.youtubeIframeController!,
-                        aspectRatio: widget.videoAspectRatio,
-                      ),
+                    : isYoutubeWebView
+                        ? WebViewWidget(
+                            controller: widget.controller.youtubeWebViewController!,
+                          )
+                        : YoutubePlayer(
+                            controller: widget.controller.youtubeIframeController!,
+                            aspectRatio: widget.videoAspectRatio,
+                          ),
               ),
               Positioned(
                 right: 12,

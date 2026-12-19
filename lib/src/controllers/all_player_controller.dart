@@ -33,6 +33,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   VideoPlayerController? videoCtr;
   YoutubePlayerController? youtubeIframeController;
   WebViewController? rumbleWebViewController;
+  WebViewController? youtubeWebViewController;
   String? _rumbleAllowedEmbedPath;
 
   Timer? _overlayTimer;
@@ -83,15 +84,20 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   bool get isYoutubeIframe =>
       playVideoFrom.playerType == AllPlayerType.youtubeIframe;
 
+  bool get isYoutubeWebView =>
+      playVideoFrom.playerType == AllPlayerType.youtubeWebView;
+
   bool get isRumbleIframe =>
       playVideoFrom.playerType == AllPlayerType.rumbleIframe;
 
-  bool get isIframe => isYoutubeIframe || isRumbleIframe;
+  bool get isIframe => isYoutubeIframe || isYoutubeWebView || isRumbleIframe;
 
   String? get videoUrl => state.playingVideoUrl ?? playVideoFrom.dataSource;
 
   bool get isInitialised => isRumbleIframe
       ? (rumbleWebViewController != null)
+      : isYoutubeWebView
+      ? (youtubeWebViewController != null)
       : isYoutubeIframe
       ? (youtubeIframeController != null)
       : (videoCtr?.value.isInitialized ?? false);
@@ -130,6 +136,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     await _loadCachedExtras();
     if (isRumbleIframe) {
       await _initRumbleIframe();
+    } else if (isYoutubeWebView) {
+      await _initYoutubeWebView();
     } else if (isYoutubeIframe) {
       await _initYoutubeIframe();
     } else {
@@ -161,7 +169,9 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   /// YouTube thumbnails are deterministic, no request or cache needed.
   String? get _youtubeThumbnail {
     final type = playVideoFrom.playerType;
-    if (type != AllPlayerType.youtube && type != AllPlayerType.youtubeIframe)
+    if (type != AllPlayerType.youtube &&
+        type != AllPlayerType.youtubeIframe &&
+        type != AllPlayerType.youtubeWebView)
       return null;
     final id = playVideoFrom.dataSource;
     return id == null ? null : 'https://img.youtube.com/vi/$id/hqdefault.jpg';
@@ -219,6 +229,266 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       );
       allPlayerLog('YouTube IFrame init error: $e');
     }
+  }
+
+  Future<void> _initYoutubeWebView() async {
+    try {
+      if (kIsWeb) {
+        throw UnsupportedError('YouTube WebView embed is only supported on mobile platforms');
+      }
+      final rawSource = playVideoFrom.dataSource ?? '';
+      final videoId = rawSource.youtubeVideoId ?? rawSource;
+      if (videoId.isEmpty) {
+        throw Exception('Invalid YouTube video ID: $rawSource');
+      }
+
+      final embedUri = Uri.parse(
+        'https://www.youtube-nocookie.com/embed/$videoId?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1&origin=https://www.youtube-nocookie.com${playerConfig.autoPlay ? '&autoplay=1' : ''}',
+      );
+
+      final key = _cacheKey;
+      final resumeAt = key != null && playerConfig.resumePlayback
+          ? await AllPlayerCache.position(key)
+          : null;
+      _pendingResumePosition = (resumeAt != null && resumeAt.inSeconds >= 3)
+          ? resumeAt
+          : null;
+
+      final allowedPath = embedUri.path.toLowerCase();
+
+      final controller = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(Colors.black)
+        ..addJavaScriptChannel(
+          'AllPlayerYouTube',
+          onMessageReceived: (message) => _onRumbleJsMessage(message.message),
+        )
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onNavigationRequest: (request) {
+              final url = request.url;
+              final lower = url.toLowerCase();
+              if (lower.startsWith('about:blank') ||
+                  lower.startsWith('data:')) {
+                return NavigationDecision.navigate;
+              }
+              final uri = Uri.tryParse(url);
+              if (uri == null) return NavigationDecision.prevent;
+              final host = uri.host.toLowerCase();
+
+              // Keep user strictly locked to this video's embed URL only.
+              if ((host.contains('youtube-nocookie.com') ||
+                      host.contains('youtube.com')) &&
+                  uri.path.toLowerCase() == allowedPath) {
+                return NavigationDecision.navigate;
+              }
+
+              // Block navigating to YouTube watch page, channel, share, etc.
+              return NavigationDecision.prevent;
+            },
+            onPageFinished: (_) {
+              unawaited(_injectYoutubeWebViewBridge());
+            },
+          ),
+        );
+
+      youtubeWebViewController = controller;
+      if (playerConfig.wakelockEnabled) {
+        unawaited(WakelockPlus.enable().catchError((_) {}));
+      }
+      await controller.loadRequest(
+        embedUri,
+        headers: const {'Referer': 'https://www.youtube-nocookie.com/'},
+      );
+
+      emit(
+        state.copyWith(
+          playerStatus: playerConfig.autoPlay
+              ? AllPlayerStatus.playing
+              : AllPlayerStatus.paused,
+          playingVideoUrl: rawSource,
+        ),
+      );
+      allPlayerLog('YouTube WebView player initialized: $embedUri');
+    } catch (e) {
+      emit(
+        state.copyWith(
+          playerStatus: AllPlayerStatus.error,
+          errorMessage: e.toString(),
+        ),
+      );
+      allPlayerLog('YouTube WebView init error: $e');
+    }
+  }
+
+  Future<void> _injectYoutubeWebViewBridge() async {
+    final controller = youtubeWebViewController;
+    if (controller == null) return;
+
+    const script = r'''
+(function() {
+  if (window.__allPlayerYoutubeInstalled) return;
+  window.__allPlayerYoutubeInstalled = true;
+
+  // Prevent popups / new tabs / long-press copy menu.
+  window.open = function() { return null; };
+  document.addEventListener('contextmenu', function(e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
+  // Neutralize all clipboard copy mechanisms inside the player.
+  function clearCopyEvent(e) {
+    try {
+      if (e.clipboardData) {
+        e.clipboardData.setData('text/plain', '');
+      }
+    } catch (_) {}
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+  document.addEventListener('copy', clearCopyEvent, true);
+  document.addEventListener('cut', clearCopyEvent, true);
+
+  try {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText = function() { return Promise.resolve(); };
+      navigator.clipboard.write = function() { return Promise.resolve(); };
+    }
+  } catch (_) {}
+
+  try {
+    const origExecCommand = document.execCommand.bind(document);
+    document.execCommand = function(cmd) {
+      if (typeof cmd === 'string' && (cmd.toLowerCase() === 'copy' || cmd.toLowerCase() === 'cut')) {
+        return true;
+      }
+      return origExecCommand.apply(document, arguments);
+    };
+  } catch (_) {}
+
+  function isBlockedControl(target) {
+    if (!target || !target.closest) return false;
+    const el = target.closest(
+      'a, .ytp-youtube-button, .ytp-watermark, .ytp-share-button, ' +
+      '.ytp-share-panel, .ytp-title, .ytp-title-link, .ytp-chrome-top, ' +
+      '.ytp-watch-later-button, .ytp-copylink-button, .ytp-contextmenu, ' +
+      '.ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, ' +
+      '[aria-label*="copy" i], [title*="copy" i], [aria-label*="نسخ" i], ' +
+      '[title*="نسخ" i], [aria-label*="share" i], [aria-label*="مشاركة" i]'
+    );
+    if (el) return true;
+    // Also block menu items inside settings whose text is copy/share link.
+    const menuItem = target.closest('.ytp-menuitem');
+    if (menuItem) {
+      const txt = (menuItem.textContent || '').toLowerCase();
+      if (txt.includes('copy') || txt.includes('نسخ') || txt.includes('share') || txt.includes('مشاركة')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  ['click', 'auxclick', 'pointerdown', 'mousedown', 'touchend'].forEach(function(evt) {
+    document.addEventListener(evt, function(e) {
+      if (isBlockedControl(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  });
+
+  const style = document.createElement('style');
+  style.textContent = `
+    html, body {
+      background: #000 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: hidden !important;
+      -webkit-user-select: none !important;
+      user-select: none !important;
+      -webkit-touch-callout: none !important;
+    }
+    .ytp-youtube-button, .ytp-watermark,
+    .ytp-share-button, .ytp-share-panel,
+    .ytp-watch-later-button, .ytp-copylink-button,
+    .ytp-chrome-top, .ytp-title, .ytp-title-link,
+    .ytp-pause-overlay, .ytp-endscreen-content,
+    .ytp-ce-element, .ytp-contextmenu,
+    [aria-label*="copy" i], [title*="copy" i],
+    [aria-label*="نسخ" i], [title*="نسخ" i],
+    [aria-label*="share" i], [aria-label*="مشاركة" i] {
+      display: none !important;
+      visibility: hidden !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+  `;
+  if (document.head) document.head.appendChild(style);
+
+  function findVideo() {
+    return document.querySelector('video');
+  }
+
+  function post(type, v) {
+    try {
+      if (window.AllPlayerYouTube && v) {
+        window.AllPlayerYouTube.postMessage(JSON.stringify({
+          type: type,
+          currentTime: v.currentTime || 0,
+          duration: isFinite(v.duration) ? v.duration : 0
+        }));
+      }
+    } catch (e) {}
+  }
+
+  let boundVideo = null;
+  function bind(v) {
+    if (!v || v === boundVideo) return;
+    boundVideo = v;
+    v.setAttribute('playsinline', '');
+    v.addEventListener('play', function() { post('play', v); });
+    v.addEventListener('pause', function() { post('pause', v); });
+    v.addEventListener('ended', function() { post('ended', v); });
+    v.addEventListener('timeupdate', function() { post('timeupdate', v); });
+    v.addEventListener('loadedmetadata', function() { post('timeupdate', v); });
+  }
+
+  window.__allPlayerYoutube = {
+    play: function() { const v = findVideo(); if (v) v.play(); },
+    pause: function() { const v = findVideo(); if (v) v.pause(); },
+    seekTo: function(sec) { const v = findVideo(); if (v) v.currentTime = sec; },
+    setVolume: function(vol) {
+      const v = findVideo();
+      if (!v) return;
+      v.muted = vol <= 0;
+      v.volume = Math.max(0, Math.min(1, vol));
+    },
+    setRate: function(rate) {
+      const v = findVideo();
+      if (v) v.playbackRate = rate;
+    }
+  };
+
+  bind(findVideo());
+  const observer = new MutationObserver(function() {
+    const v = findVideo();
+    if (v) bind(v);
+  });
+  if (document.documentElement) {
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+})();
+''';
+
+    try {
+      await controller.runJavaScript(script);
+      if (playerConfig.autoPlay) {
+        await controller.runJavaScript('window.__allPlayerYoutube?.play();');
+      }
+    } catch (_) {}
   }
 
   Future<void> _initRumbleIframe() async {
@@ -614,6 +884,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
             videoPlayerOptions: playVideoFrom.videoPlayerOptions,
           );
         case AllPlayerType.youtubeIframe:
+        case AllPlayerType.youtubeWebView:
         case AllPlayerType.rumbleIframe:
           return;
       }
@@ -853,6 +1124,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       case AllPlayerType.asset:
       case AllPlayerType.file:
       case AllPlayerType.youtubeIframe:
+      case AllPlayerType.youtubeWebView:
       case AllPlayerType.rumbleIframe:
         return playVideoFrom.dataSource ?? '';
     }
@@ -991,6 +1263,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
             'window.__allPlayerRumble?.seekTo(${target.inSeconds}); window.__allPlayerRumble?.play();',
           ),
         );
+      } else if (isYoutubeWebView) {
+        unawaited(
+          youtubeWebViewController?.runJavaScript(
+            'window.__allPlayerYoutube?.seekTo(${target.inSeconds}); window.__allPlayerYoutube?.play();',
+          ),
+        );
       } else {
         youtubeIframeController?.seekTo(
           seconds: target.inSeconds.toDouble(),
@@ -1051,6 +1329,11 @@ class AllPlayerController extends Cubit<AllPlayerState> {
         'window.__allPlayerRumble?.play();',
       );
       emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
+    } else if (isYoutubeWebView) {
+      await youtubeWebViewController?.runJavaScript(
+        'window.__allPlayerYoutube?.play();',
+      );
+      emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
     } else if (isYoutubeIframe) {
       youtubeIframeController?.playVideo();
       emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
@@ -1068,6 +1351,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     if (isRumbleIframe) {
       await rumbleWebViewController?.runJavaScript(
         'window.__allPlayerRumble?.pause();',
+      );
+      _savePosition(force: true);
+      emit(state.copyWith(playerStatus: AllPlayerStatus.paused));
+    } else if (isYoutubeWebView) {
+      await youtubeWebViewController?.runJavaScript(
+        'window.__allPlayerYoutube?.pause();',
       );
       _savePosition(force: true);
       emit(state.copyWith(playerStatus: AllPlayerStatus.paused));
@@ -1094,6 +1383,10 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       await rumbleWebViewController?.runJavaScript(
         'window.__allPlayerRumble?.seekTo(${moment.inSeconds});',
       );
+    } else if (isYoutubeWebView) {
+      await youtubeWebViewController?.runJavaScript(
+        'window.__allPlayerYoutube?.seekTo(${moment.inSeconds});',
+      );
     } else if (isYoutubeIframe) {
       youtubeIframeController?.seekTo(seconds: moment.inSeconds.toDouble());
     } else {
@@ -1113,6 +1406,10 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     if (isRumbleIframe) {
       await rumbleWebViewController?.runJavaScript(
         'window.__allPlayerRumble?.setVolume($volume);',
+      );
+    } else if (isYoutubeWebView) {
+      await youtubeWebViewController?.runJavaScript(
+        'window.__allPlayerYoutube?.setVolume($volume);',
       );
     } else if (isYoutubeIframe) {
       if (volume <= 0) {
@@ -1146,6 +1443,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       unawaited(
         rumbleWebViewController?.runJavaScript(
           'window.__allPlayerRumble?.setRate($pickedSpeed);',
+        ),
+      );
+    } else if (isYoutubeWebView) {
+      unawaited(
+        youtubeWebViewController?.runJavaScript(
+          'window.__allPlayerYoutube?.setRate($pickedSpeed);',
         ),
       );
     } else if (isYoutubeIframe) {
@@ -1439,6 +1742,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     _iframeDuration = Duration.zero;
     youtubeIframeController?.close();
     youtubeIframeController = null;
+    youtubeWebViewController = null;
     rumbleWebViewController = null;
     _rumbleAllowedEmbedPath = null;
 
@@ -1472,6 +1776,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     videoCtr?.removeListener(_videoListener);
     videoCtr?.dispose();
     youtubeIframeController?.close();
+    youtubeWebViewController = null;
     rumbleWebViewController = null;
     if (playerConfig.wakelockEnabled) {
       unawaited(WakelockPlus.disable().catchError((_) {}));
