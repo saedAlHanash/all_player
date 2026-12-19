@@ -13,6 +13,7 @@ enum AllPlayerType {
   vimeo,
   youtube,
   youtubeIframe,
+  rumbleIframe,
   dailymotion,
   odysee,
   vimeoPrivateVideos,
@@ -23,6 +24,7 @@ enum VideoPlatform {
   dailymotion,
   vimeo,
   odysee,
+  rumble,
   network,
   unknown,
   ;
@@ -34,6 +36,8 @@ enum VideoPlatform {
   bool get isVimeo => this == vimeo;
 
   bool get isOdysee => this == odysee;
+
+  bool get isRumble => this == rumble;
 
   bool get isNetwork => this == network;
 
@@ -221,6 +225,50 @@ extension VideoPlatformDetector on String {
     return null;
   }
 
+  /// Extracts a Rumble video or embed ID from a Rumble URL or raw ID.
+  String? get rumbleVideoId {
+    final trimmed = trim();
+    if (trimmed.isEmpty) return null;
+
+    if (RegExp(r'^v[a-zA-Z0-9]{4,16}$').hasMatch(trimmed)) {
+      return trimmed;
+    }
+
+    final embedMatch = RegExp(
+      r'rumble\.com\/embed\/([a-zA-Z0-9]+)',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (embedMatch != null && embedMatch.groupCount >= 1) {
+      return embedMatch.group(1);
+    }
+
+    final watchMatch = RegExp(
+      r'rumble\.com\/(v[a-zA-Z0-9]+)',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (watchMatch != null && watchMatch.groupCount >= 1) {
+      return watchMatch.group(1);
+    }
+
+    return trimmed;
+  }
+
+  /// Normalizes a Rumble embed/watch URL (or raw embed ID) for WebView loading.
+  String? get rumbleWebViewUrl {
+    final trimmed = trim();
+    if (trimmed.isEmpty) return null;
+
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      final lower = trimmed.toLowerCase();
+      if (lower.contains('rumble.com/embed/')) return trimmed;
+      if (lower.contains('rumble.com/')) return trimmed;
+    }
+
+    final id = rumbleVideoId;
+    if (id == null || id.isEmpty) return null;
+    return 'https://rumble.com/embed/$id/';
+  }
+
   /// Automatically detects the platform and safely extracts the video ID.
   /// If unknown or direct network URL, returns the original string.
   String? get getVideoId {
@@ -234,6 +282,8 @@ extension VideoPlatformDetector on String {
         return dailymotionVideoId;
       case VideoPlatform.odysee:
         return odyseeLbryUri;
+      case VideoPlatform.rumble:
+        return rumbleVideoId;
       case VideoPlatform.network:
       case VideoPlatform.unknown:
         return this;
@@ -258,6 +308,9 @@ extension VideoPlatformDetector on String {
     }
     if (lower.contains('odysee.com') || lower.startsWith('lbry://')) {
       return VideoPlatform.odysee;
+    }
+    if (lower.contains('rumble.com')) {
+      return VideoPlatform.rumble;
     }
 
     // 2. Direct video file extensions

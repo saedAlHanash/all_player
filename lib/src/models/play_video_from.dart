@@ -44,6 +44,8 @@ class PlayVideoFrom {
         return 'dailymotion:$id';
       case AllPlayerType.odysee:
         return 'odysee:$id';
+      case AllPlayerType.rumbleIframe:
+        return 'rumble:$id';
       case AllPlayerType.network:
         return 'url:$id';
       case AllPlayerType.asset:
@@ -150,6 +152,12 @@ class PlayVideoFrom {
           closedCaptionFile: closedCaptionFile,
           videoPlayerOptions: videoPlayerOptions,
           httpHeaders: httpHeaders,
+          title: title,
+          thumbnail: thumbnail,
+        );
+      case VideoPlatform.rumble:
+        return PlayVideoFrom.rumbleIframe(
+          dataSource,
           title: title,
           thumbnail: thumbnail,
         );
@@ -374,6 +382,24 @@ class PlayVideoFrom {
       closedCaptionFile: closedCaptionFile,
       videoPlayerOptions: videoPlayerOptions,
       httpHeaders: httpHeaders,
+      title: title,
+      thumbnail: thumbnail,
+    );
+  }
+
+  /// Plays a Rumble video inside a locked WebView (`embed` or watch URL).
+  ///
+  /// External navigation away from the video is blocked, and basic playback
+  /// controls (`play`, `pause`, `seekTo`, `setVolume`, `setVideoPlayback`) are
+  /// bridged to the HTML5 `<video>` element via JavaScript when available.
+  factory PlayVideoFrom.rumbleIframe(
+    String urlOrEmbedId, {
+    String? title,
+    String? thumbnail,
+  }) {
+    return PlayVideoFrom._(
+      playerType: AllPlayerType.rumbleIframe,
+      dataSource: urlOrEmbedId.rumbleWebViewUrl ?? urlOrEmbedId,
       title: title,
       thumbnail: thumbnail,
     );

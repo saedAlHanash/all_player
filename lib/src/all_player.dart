@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:universal_html/html.dart' as uni_html;
+import 'package:webview_flutter/webview_flutter.dart';
 
 import '../all_player.dart';
 import 'widgets/double_tap_icon.dart';
@@ -122,7 +123,11 @@ class _AllPlayerState extends State<AllPlayer> {
   }
 
   Widget _buildIframePlayer(AllPlayerState state) {
-    if (widget.controller.youtubeIframeController == null) {
+    final isRumble = widget.controller.isRumbleIframe;
+    if (isRumble && widget.controller.rumbleWebViewController == null) {
+      return Center(child: _buildLoading());
+    }
+    if (!isRumble && widget.controller.youtubeIframeController == null) {
       return Center(child: _buildLoading());
     }
     final resumePos = state.resumePromptPosition;
@@ -134,10 +139,14 @@ class _AllPlayerState extends State<AllPlayer> {
           child: Stack(
             children: [
               Positioned.fill(
-                child: YoutubePlayer(
-                  controller: widget.controller.youtubeIframeController!,
-                  aspectRatio: widget.videoAspectRatio,
-                ),
+                child: isRumble
+                    ? WebViewWidget(
+                        controller: widget.controller.rumbleWebViewController!,
+                      )
+                    : YoutubePlayer(
+                        controller: widget.controller.youtubeIframeController!,
+                        aspectRatio: widget.videoAspectRatio,
+                      ),
               ),
               Positioned(
                 right: 12,

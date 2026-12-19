@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -7,7 +8,9 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:universal_html/html.dart' as uni_html;
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'package:youtube_player_flutter/youtube_player_flutter.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import 'package:youtube_player_flutter/youtube_player_flutter.dart'
+    hide NavigationDecision;
 
 import '../all_player.dart';
 import '../cache/all_player_cache.dart';
@@ -29,6 +32,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
 
   VideoPlayerController? videoCtr;
   YoutubePlayerController? youtubeIframeController;
+  WebViewController? rumbleWebViewController;
+  String? _rumbleAllowedEmbedPath;
 
   Timer? _overlayTimer;
   Timer? _leftDoubleTapTimer;
@@ -75,17 +80,28 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     this.playerConfig = const AllPlayerConfig(),
   }) : super(const AllPlayerState());
 
-  bool get isIframe => playVideoFrom.playerType == AllPlayerType.youtubeIframe;
+  bool get isYoutubeIframe =>
+      playVideoFrom.playerType == AllPlayerType.youtubeIframe;
+
+  bool get isRumbleIframe =>
+      playVideoFrom.playerType == AllPlayerType.rumbleIframe;
+
+  bool get isIframe => isYoutubeIframe || isRumbleIframe;
 
   String? get videoUrl => state.playingVideoUrl ?? playVideoFrom.dataSource;
 
-  bool get isInitialised =>
-      isIframe ? (youtubeIframeController != null) : (videoCtr?.value.isInitialized ?? false);
+  bool get isInitialised => isRumbleIframe
+      ? (rumbleWebViewController != null)
+      : isYoutubeIframe
+      ? (youtubeIframeController != null)
+      : (videoCtr?.value.isInitialized ?? false);
 
-  bool get isVideoPlaying =>
-      isIframe ? (state.playerStatus == AllPlayerStatus.playing) : (videoCtr?.value.isPlaying ?? false);
+  bool get isVideoPlaying => isIframe
+      ? (state.playerStatus == AllPlayerStatus.playing)
+      : (videoCtr?.value.isPlaying ?? false);
 
-  bool get isVideoBuffering => isIframe ? false : (videoCtr?.value.isBuffering ?? false);
+  bool get isVideoBuffering =>
+      isIframe ? false : (videoCtr?.value.isBuffering ?? false);
 
   bool get isVideoLooping => state.isLooping;
 
@@ -100,7 +116,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   AllPlayerType get videoPlayerType => playVideoFrom.playerType;
 
   /// Cache key of the current video, or `null` when caching is off / unsupported.
-  String? get _cacheKey => playerConfig.cacheEnabled ? playVideoFrom.cacheKey : null;
+  String? get _cacheKey =>
+      playerConfig.cacheEnabled ? playVideoFrom.cacheKey : null;
 
   Duration get totalVideoLength => state.videoDuration;
 
@@ -111,7 +128,9 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   Future<void> initialise() async {
     emit(state.copyWith(playerStatus: AllPlayerStatus.loading));
     await _loadCachedExtras();
-    if (isIframe) {
+    if (isRumbleIframe) {
+      await _initRumbleIframe();
+    } else if (isYoutubeIframe) {
       await _initYoutubeIframe();
     } else {
       await _initVideoPlayer();
@@ -142,7 +161,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   /// YouTube thumbnails are deterministic, no request or cache needed.
   String? get _youtubeThumbnail {
     final type = playVideoFrom.playerType;
-    if (type != AllPlayerType.youtube && type != AllPlayerType.youtubeIframe) return null;
+    if (type != AllPlayerType.youtube && type != AllPlayerType.youtubeIframe)
+      return null;
     final id = playVideoFrom.dataSource;
     return id == null ? null : 'https://img.youtube.com/vi/$id/hqdefault.jpg';
   }
@@ -158,14 +178,17 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       final rawSource = playVideoFrom.dataSource ?? '';
       final videoId = rawSource.youtubeVideoId ?? rawSource;
       final key = _cacheKey;
-      final resumeAt =
-          key != null && playerConfig.resumePlayback ? await AllPlayerCache.position(key) : null;
-      _pendingResumePosition =
-          (resumeAt != null && resumeAt.inSeconds >= 3) ? resumeAt : null;
+      final resumeAt = key != null && playerConfig.resumePlayback
+          ? await AllPlayerCache.position(key)
+          : null;
+      _pendingResumePosition = (resumeAt != null && resumeAt.inSeconds >= 3)
+          ? resumeAt
+          : null;
       youtubeIframeController = YoutubePlayerController.fromVideoId(
         videoId: videoId,
         autoPlay: playerConfig.autoPlay,
-        params: playVideoFrom.youtubeParams ??
+        params:
+            playVideoFrom.youtubeParams ??
             YoutubePlayerParams(
               mute: false,
               enableCaption: false,
@@ -180,18 +203,384 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       }
       _listenIframeValue();
       _listenIframeProgress();
-      emit(state.copyWith(
-        playerStatus: AllPlayerStatus.playing,
-        playingVideoUrl: rawSource,
-      ));
+      emit(
+        state.copyWith(
+          playerStatus: AllPlayerStatus.playing,
+          playingVideoUrl: rawSource,
+        ),
+      );
       allPlayerLog('YouTube IFrame player initialized');
     } catch (e) {
-      emit(state.copyWith(
-        playerStatus: AllPlayerStatus.error,
-        errorMessage: e.toString(),
-      ));
+      emit(
+        state.copyWith(
+          playerStatus: AllPlayerStatus.error,
+          errorMessage: e.toString(),
+        ),
+      );
       allPlayerLog('YouTube IFrame init error: $e');
     }
+  }
+
+  Future<void> _initRumbleIframe() async {
+    try {
+      if (kIsWeb) {
+        throw UnsupportedError(
+          'Rumble WebView embed is only supported on mobile platforms',
+        );
+      }
+      final rawUrl = playVideoFrom.dataSource ?? '';
+      final targetUrl = rawUrl.rumbleWebViewUrl ?? rawUrl;
+      final targetUri = Uri.tryParse(targetUrl);
+      if (targetUri == null || targetUrl.isEmpty) {
+        throw Exception('Invalid Rumble URL: $rawUrl');
+      }
+
+      final key = _cacheKey;
+      final resumeAt = key != null && playerConfig.resumePlayback
+          ? await AllPlayerCache.position(key)
+          : null;
+      _pendingResumePosition = (resumeAt != null && resumeAt.inSeconds >= 3)
+          ? resumeAt
+          : null;
+
+      final allowedPath = targetUri.path.toLowerCase();
+      final allowedId = rawUrl.rumbleVideoId?.toLowerCase();
+      _rumbleAllowedEmbedPath = allowedPath.startsWith('/embed/') ? allowedPath : null;
+
+      final controller = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(Colors.black)
+        ..addJavaScriptChannel(
+          'AllPlayerRumble',
+          onMessageReceived: (message) => _onRumbleJsMessage(message.message),
+        )
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onNavigationRequest: (request) {
+              final url = request.url;
+              final lower = url.toLowerCase();
+              if (lower.startsWith('about:blank') ||
+                  lower.startsWith('data:')) {
+                return NavigationDecision.navigate;
+              }
+              final uri = Uri.tryParse(url);
+              if (uri == null) return NavigationDecision.prevent;
+              final host = uri.host.toLowerCase();
+
+              // Allow Cloudflare challenge assets / player CDN frames if needed.
+              if (host.contains('challenges.cloudflare.com') ||
+                  host.contains('cdn.rumble.cloud') ||
+                  host.contains('1a-1791.com')) {
+                return NavigationDecision.navigate;
+              }
+
+              // Keep user locked to this video or its embed URL.
+              if (host.contains('rumble.com')) {
+                final path = uri.path.toLowerCase();
+                if (path == allowedPath ||
+                    (_rumbleAllowedEmbedPath != null &&
+                        path == _rumbleAllowedEmbedPath) ||
+                    (path.startsWith('/embed/') &&
+                        (allowedId == null || path.contains(allowedId)))) {
+                  return NavigationDecision.navigate;
+                }
+              }
+
+              // Block navigation away from the video (logo, channel, related links, etc.).
+              return NavigationDecision.prevent;
+            },
+            onPageFinished: (_) {
+              unawaited(_injectRumbleBridge());
+            },
+          ),
+        );
+
+      rumbleWebViewController = controller;
+      if (playerConfig.wakelockEnabled) {
+        unawaited(WakelockPlus.enable().catchError((_) {}));
+      }
+      await controller.loadRequest(targetUri);
+
+      emit(
+        state.copyWith(
+          playerStatus: playerConfig.autoPlay
+              ? AllPlayerStatus.playing
+              : AllPlayerStatus.paused,
+          playingVideoUrl: targetUrl,
+        ),
+      );
+      allPlayerLog('Rumble WebView player initialized: $targetUrl');
+    } catch (e) {
+      emit(
+        state.copyWith(
+          playerStatus: AllPlayerStatus.error,
+          errorMessage: e.toString(),
+        ),
+      );
+      allPlayerLog('Rumble WebView init error: $e');
+    }
+  }
+
+  void _onRumbleJsMessage(String raw) {
+    if (isClosed) return;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final type = data['type']?.toString();
+
+      if (type == 'embedUrl') {
+        final embedUrl = data['url']?.toString();
+        if (embedUrl != null && embedUrl.isNotEmpty) {
+          final embedUri = Uri.tryParse(embedUrl);
+          if (embedUri != null &&
+              embedUri.host.toLowerCase().contains('rumble.com') &&
+              embedUri.path.toLowerCase().startsWith('/embed/')) {
+            final newPath = embedUri.path.toLowerCase();
+            if (_rumbleAllowedEmbedPath != newPath) {
+              _rumbleAllowedEmbedPath = newPath;
+              allPlayerLog('Rumble redirecting to clean embed: $embedUrl');
+              unawaited(rumbleWebViewController?.loadRequest(embedUri));
+            }
+          }
+        }
+        return;
+      }
+
+      final posSec = (data['currentTime'] as num?)?.toDouble() ?? 0;
+      final durSec = (data['duration'] as num?)?.toDouble() ?? 0;
+      final position = Duration(milliseconds: (posSec * 1000).round());
+      final duration = Duration(milliseconds: (durSec * 1000).round());
+
+      _iframePosition = position;
+      if (duration > Duration.zero) {
+        _iframeDuration = duration;
+      }
+
+      if (type == 'play') {
+        emit(
+          state.copyWith(
+            playerStatus: AllPlayerStatus.playing,
+            videoPosition: position,
+            videoDuration: duration > Duration.zero
+                ? duration
+                : state.videoDuration,
+          ),
+        );
+        _maybeShowResumePrompt();
+      } else if (type == 'pause' || type == 'ended') {
+        _savePosition(force: true);
+        emit(
+          state.copyWith(
+            playerStatus: AllPlayerStatus.paused,
+            videoPosition: position,
+            videoDuration: duration > Duration.zero
+                ? duration
+                : state.videoDuration,
+          ),
+        );
+      } else if (type == 'timeupdate') {
+        emit(
+          state.copyWith(
+            videoPosition: position,
+            videoDuration: duration > Duration.zero
+                ? duration
+                : state.videoDuration,
+          ),
+        );
+        _savePosition();
+      }
+    } catch (_) {}
+  }
+
+  void _maybeShowResumePrompt() {
+    if (_pendingResumePosition == null || _resumePromptTimer != null) return;
+    final target = _pendingResumePosition!;
+    emit(state.copyWith(resumePromptPosition: target));
+    _resumePromptTimer = Timer(const Duration(seconds: 8), dismissResumePrompt);
+  }
+
+  Future<void> _injectRumbleBridge() async {
+    final controller = rumbleWebViewController;
+    if (controller == null) return;
+
+    const script = r'''
+(function() {
+  if (window.__allPlayerRumbleInstalled) return;
+  window.__allPlayerRumbleInstalled = true;
+
+  function findVideo() {
+    return document.querySelector('video');
+  }
+
+  function post(type, v) {
+    try {
+      if (window.AllPlayerRumble && v) {
+        window.AllPlayerRumble.postMessage(JSON.stringify({
+          type: type,
+          currentTime: v.currentTime || 0,
+          duration: isFinite(v.duration) ? v.duration : 0
+        }));
+      }
+    } catch (e) {}
+  }
+
+  // Block popups / new windows (e.g. clicking the Rumble logo in the corner).
+  window.open = function() { return null; };
+
+  function isBlockedControl(target) {
+    if (!target || !target.closest) return false;
+    const el = target.closest(
+      'a, [target="_blank"], [class*="logo" i], [class*="watermark" i], [class*="brand" i], ' +
+      '[aria-label*="rumble" i], [title*="rumble" i], [aria-label*="watch on" i], ' +
+      '[title*="watch on" i], [data-action*="share" i], [class*="share" i]'
+    );
+    return !!el;
+  }
+
+  // Prevent logo / brand / link clicks from navigating or triggering overlays.
+  ['click', 'auxclick', 'pointerdown', 'mousedown', 'touchend'].forEach(function(evt) {
+    document.addEventListener(evt, function(e) {
+      if (isBlockedControl(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  });
+
+  function findEmbedUrl() {
+    // 1. JSON-LD embedUrl (most reliable on Rumble watch pages).
+    const ldScripts = document.querySelectorAll('script[type="application/ld+json"]');
+    for (const s of ldScripts) {
+      const m = (s.textContent || '').match(/https?:\/\/(?:www\.)?rumble\.com\/embed\/[a-zA-Z0-9]+\/?/);
+      if (m) return m[0].endsWith('/') ? m[0] : m[0] + '/';
+    }
+    // 2. Meta og:video / twitter:player.
+    const metas = document.querySelectorAll('meta[property="og:video:url"], meta[name="twitter:player"]');
+    for (const meta of metas) {
+      const c = meta.getAttribute('content') || '';
+      const m = c.match(/https?:\/\/(?:www\.)?rumble\.com\/embed\/[a-zA-Z0-9]+\/?/);
+      if (m) return m[0].endsWith('/') ? m[0] : m[0] + '/';
+    }
+    // 3. oEmbed link href may contain ?url= or inline embed id in page HTML.
+    const htmlMatch = (document.documentElement.innerHTML || '').match(/https?:\/\/(?:www\.)?rumble\.com\/embed\/([a-zA-Z0-9]+)\/?/);
+    if (htmlMatch) return 'https://rumble.com/embed/' + htmlMatch[1] + '/';
+    return null;
+  }
+
+  // If we landed on a full watch page, jump to the clean embed player only.
+  if (!location.pathname.startsWith('/embed/')) {
+    const embedUrl = findEmbedUrl();
+    if (embedUrl && window.AllPlayerRumble) {
+      window.AllPlayerRumble.postMessage(JSON.stringify({
+        type: 'embedUrl',
+        url: embedUrl
+      }));
+      return;
+    }
+  }
+
+  function hideChrome() {
+    const style = document.createElement('style');
+    style.innerHTML = `
+      html, body {
+        background: #000 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+        width: 100vw !important;
+        height: 100vh !important;
+      }
+      header, footer, nav, .site-header, .site-footer,
+      .media-subscribe-and-notify, .media-by, .comments-section,
+      .related-videos, .video-sidebar, aside, .newsletter, .rumbles-vote,
+      [role="dialog"], .modal, .popup, .dialog, .rumble-modal,
+      .overlay-modal, .sign-in-prompt, .follow-prompt {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+      a[href*="rumble.com"], a[target="_blank"],
+      [class*="rumble-logo" i], [class*="player-logo" i],
+      [class*="video-logo" i], [class*="watermark" i],
+      [aria-label*="watch on rumble" i], [title*="watch on rumble" i] {
+        pointer-events: none !important;
+        opacity: 0 !important;
+        cursor: default !important;
+      }
+      [class*="logo" i], [class*="brand" i],
+      [aria-label*="rumble" i], [title*="rumble" i] {
+        pointer-events: none !important;
+      }
+      video {
+        object-fit: contain !important;
+        background: #000 !important;
+      }
+    `;
+    if (document.head) document.head.appendChild(style);
+  }
+
+  hideChrome();
+
+  let boundVideo = null;
+  function bind(v) {
+    if (!v || v === boundVideo) return;
+    boundVideo = v;
+    v.setAttribute('playsinline', '');
+    v.addEventListener('play', function() { post('play', v); });
+    v.addEventListener('pause', function() { post('pause', v); });
+    v.addEventListener('ended', function() { post('ended', v); });
+    v.addEventListener('timeupdate', function() { post('timeupdate', v); });
+    v.addEventListener('loadedmetadata', function() { post('timeupdate', v); });
+
+    // Make the player container fill the entire WebView above any page overlays.
+    const container = v.closest('.videoPlayer') || v.closest('[class*="player"]') || v.parentElement;
+    if (container) {
+      container.style.position = 'fixed';
+      container.style.inset = '0';
+      container.style.width = '100vw';
+      container.style.height = '100vh';
+      container.style.maxWidth = '100vw';
+      container.style.maxHeight = '100vh';
+      container.style.zIndex = '2147483647';
+      container.style.background = '#000';
+      container.style.margin = '0';
+      container.style.padding = '0';
+    }
+  }
+
+  window.__allPlayerRumble = {
+    play: function() { const v = findVideo(); if (v) v.play(); },
+    pause: function() { const v = findVideo(); if (v) v.pause(); },
+    seekTo: function(sec) { const v = findVideo(); if (v) v.currentTime = sec; },
+    setVolume: function(vol) {
+      const v = findVideo();
+      if (!v) return;
+      v.muted = vol <= 0;
+      v.volume = Math.max(0, Math.min(1, vol));
+    },
+    setRate: function(rate) {
+      const v = findVideo();
+      if (v) v.playbackRate = rate;
+    }
+  };
+
+  bind(findVideo());
+  const observer = new MutationObserver(function() {
+    const v = findVideo();
+    if (v) bind(v);
+  });
+  if (document.documentElement) {
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+})();
+''';
+
+    try {
+      await controller.runJavaScript(script);
+      if (playerConfig.autoPlay) {
+        await controller.runJavaScript('window.__allPlayerRumble?.play();');
+      }
+    } catch (_) {}
   }
 
   Future<void> _initVideoPlayer() async {
@@ -206,7 +595,10 @@ class AllPlayerController extends Cubit<AllPlayerState> {
         case AllPlayerType.vimeoPrivateVideos:
         case AllPlayerType.dailymotion:
         case AllPlayerType.odysee:
-          videoCtr = _createNetworkController(url, quality: state.currentQuality);
+          videoCtr = _createNetworkController(
+            url,
+            quality: state.currentQuality,
+          );
         case AllPlayerType.asset:
           videoCtr = VideoPlayerController.asset(
             playVideoFrom.dataSource!,
@@ -222,6 +614,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
             videoPlayerOptions: playVideoFrom.videoPlayerOptions,
           );
         case AllPlayerType.youtubeIframe:
+        case AllPlayerType.rumbleIframe:
           return;
       }
 
@@ -237,18 +630,22 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       if (playerConfig.autoPlay) {
         await play();
       } else {
-        emit(state.copyWith(
-          playerStatus: AllPlayerStatus.paused,
-          videoDuration: videoCtr!.value.duration,
-          playingVideoUrl: url,
-        ));
+        emit(
+          state.copyWith(
+            playerStatus: AllPlayerStatus.paused,
+            videoDuration: videoCtr!.value.duration,
+            playingVideoUrl: url,
+          ),
+        );
       }
       allPlayerLog('AllPlayer native controller initialized: $url');
     } catch (e) {
-      emit(state.copyWith(
-        playerStatus: AllPlayerStatus.error,
-        errorMessage: e.toString(),
-      ));
+      emit(
+        state.copyWith(
+          playerStatus: AllPlayerStatus.error,
+          errorMessage: e.toString(),
+        ),
+      );
       allPlayerLog('AllPlayer native init error: $e');
     }
   }
@@ -258,7 +655,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
 
   /// Whether the bytes of this source may go through [AllPlayerVideoCache].
   bool get _canCacheBytes {
-    if (!playerConfig.cacheVideo || !AllPlayerVideoCache.isEnabled) return false;
+    if (!playerConfig.cacheVideo || !AllPlayerVideoCache.isEnabled)
+      return false;
     // Per-video headers cannot be forwarded to the origin through the proxy.
     if (_streamHeaders.isNotEmpty) return false;
     switch (playVideoFrom.playerType) {
@@ -293,7 +691,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   /// cache id (HLS variants would otherwise overwrite each other's segments).
   String? _videoCacheId(String url, int? quality) {
     // A network url without cacheId: the cache derives an id from the url.
-    if (playVideoFrom.playerType == AllPlayerType.network && playVideoFrom.cacheId == null) {
+    if (playVideoFrom.playerType == AllPlayerType.network &&
+        playVideoFrom.cacheId == null) {
       return null;
     }
     final key = playVideoFrom.cacheKey;
@@ -338,7 +737,11 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       if (!_proxied) rethrow;
       allPlayerLog('video cache proxy failed, using the direct url: $e');
       await videoCtr?.dispose();
-      videoCtr = _createNetworkController(url, quality: quality, useCache: false);
+      videoCtr = _createNetworkController(
+        url,
+        quality: quality,
+        useCache: false,
+      );
       await videoCtr!.initialize();
     }
   }
@@ -391,42 +794,66 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       case AllPlayerType.networkQualityUrls:
         return _pickQualityUrl(playVideoFrom.videoQualityUrls ?? []);
       case AllPlayerType.youtube:
-        final videoId = playVideoFrom.dataSource?.youtubeVideoId ?? playVideoFrom.dataSource!;
+        final videoId =
+            playVideoFrom.dataSource?.youtubeVideoId ??
+            playVideoFrom.dataSource!;
         final urls = await _cachedStreams(
-          () => VideoApis.getYoutubeVideoQualityUrls(videoId, playVideoFrom.live),
+          () =>
+              VideoApis.getYoutubeVideoQualityUrls(videoId, playVideoFrom.live),
         );
         return _pickQualityUrl(urls);
       case AllPlayerType.vimeo:
-        final videoId = playVideoFrom.dataSource?.vimeoVideoId ?? playVideoFrom.dataSource!;
-        final hash = playVideoFrom.hash ?? playVideoFrom.dataSource?.vimeoVideoHash;
+        final videoId =
+            playVideoFrom.dataSource?.vimeoVideoId ?? playVideoFrom.dataSource!;
+        final hash =
+            playVideoFrom.hash ?? playVideoFrom.dataSource?.vimeoVideoHash;
         final urls = await _cachedStreams(
-          () => VideoApis.getVimeoVideoQualityUrls(videoId, hash, onThumbnail: _onThumbnail),
+          () => VideoApis.getVimeoVideoQualityUrls(
+            videoId,
+            hash,
+            onThumbnail: _onThumbnail,
+          ),
         );
         return _pickQualityUrl(urls);
       case AllPlayerType.vimeoPrivateVideos:
-        final videoId = playVideoFrom.dataSource?.vimeoVideoId ?? playVideoFrom.dataSource!;
+        final videoId =
+            playVideoFrom.dataSource?.vimeoVideoId ?? playVideoFrom.dataSource!;
         final urls = await _cachedStreams(
-          () => VideoApis.getVimeoPrivateVideoQualityUrls(videoId, playVideoFrom.httpHeaders),
+          () => VideoApis.getVimeoPrivateVideoQualityUrls(
+            videoId,
+            playVideoFrom.httpHeaders,
+          ),
         );
         return _pickQualityUrl(urls);
       case AllPlayerType.dailymotion:
-        final videoId = playVideoFrom.dataSource?.dailymotionVideoId ?? playVideoFrom.dataSource!;
+        final videoId =
+            playVideoFrom.dataSource?.dailymotionVideoId ??
+            playVideoFrom.dataSource!;
         final token = playVideoFrom.token;
         final urls = await _cachedStreams(
           () => token != null
               ? VideoApis.getDailymotionVideoQualityUrls(videoId, token)
-              : VideoApis.getDailymotionVideoQualityM3U8Urls(videoId, onThumbnail: _onThumbnail),
+              : VideoApis.getDailymotionVideoQualityM3U8Urls(
+                  videoId,
+                  onThumbnail: _onThumbnail,
+                ),
         );
         return _pickQualityUrl(urls);
       case AllPlayerType.odysee:
-        final lbryUri = playVideoFrom.dataSource?.odyseeLbryUri ?? playVideoFrom.dataSource!;
+        final lbryUri =
+            playVideoFrom.dataSource?.odyseeLbryUri ??
+            playVideoFrom.dataSource!;
         final urls = await _cachedStreams(
-          () => VideoApis.getOdyseeVideoQualityUrls(lbryUri, onThumbnail: _onThumbnail),
+          () => VideoApis.getOdyseeVideoQualityUrls(
+            lbryUri,
+            onThumbnail: _onThumbnail,
+          ),
         );
         return _pickQualityUrl(urls);
       case AllPlayerType.asset:
       case AllPlayerType.file:
       case AllPlayerType.youtubeIframe:
+      case AllPlayerType.rumbleIframe:
         return playVideoFrom.dataSource ?? '';
     }
   }
@@ -443,7 +870,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     final fallback = sorted.first;
     VideoQalityUrls? picked;
     final priority = [
-      if (playerConfig.rememberPreferences && _prefs.quality != null) _prefs.quality!,
+      if (playerConfig.rememberPreferences && _prefs.quality != null)
+        _prefs.quality!,
       ...playerConfig.videoQualityPriority,
     ];
     for (final q in priority) {
@@ -452,11 +880,13 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     }
     picked ??= fallback;
 
-    emit(state.copyWith(
-      availableQualities: sorted,
-      currentQuality: picked.quality,
-      playingVideoUrl: picked.url,
-    ));
+    emit(
+      state.copyWith(
+        availableQualities: sorted,
+        currentQuality: picked.quality,
+        playingVideoUrl: picked.url,
+      ),
+    );
     return picked.url;
   }
 
@@ -478,15 +908,17 @@ class AllPlayerController extends Cubit<AllPlayerState> {
 
     if (currentStatus == AllPlayerStatus.playing) _savePosition();
 
-    emit(state.copyWith(
-      playerStatus: currentStatus,
-      videoPosition: value.position,
-      videoDuration: value.duration,
-      volume: value.volume,
-      isMute: value.volume == 0,
-      isLooping: value.isLooping,
-      errorMessage: value.errorDescription,
-    ));
+    emit(
+      state.copyWith(
+        playerStatus: currentStatus,
+        videoPosition: value.position,
+        videoDuration: value.duration,
+        volume: value.volume,
+        isMute: value.volume == 0,
+        isLooping: value.isLooping,
+        errorMessage: value.errorDescription,
+      ),
+    );
   }
 
   void _listenIframeValue() {
@@ -496,7 +928,9 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     PlayerState? lastState;
     YoutubeError? lastError;
     _iframeValueSub = ctr.stream.listen((v) {
-      if (v.playerState != lastState || v.error != lastError || v.loadError != null) {
+      if (v.playerState != lastState ||
+          v.error != lastError ||
+          v.loadError != null) {
         lastState = v.playerState;
         lastError = v.error;
         allPlayerLog(
@@ -509,7 +943,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   /// Tracks the iframe player's position so it can be saved for resume.
   void _listenIframeProgress() {
     final ctr = youtubeIframeController;
-    if (ctr == null || _cacheKey == null || !playerConfig.resumePlayback) return;
+    if (ctr == null || _cacheKey == null || !playerConfig.resumePlayback)
+      return;
     unawaited(_iframeStateSub?.cancel());
     var askedDuration = false;
     _iframeStateSub = ctr.videoStateStream.listen((s) async {
@@ -525,7 +960,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
         askedDuration = true;
         try {
           final seconds = await ctr.duration;
-          if (seconds > 0) _iframeDuration = Duration(milliseconds: (seconds * 1000).round());
+          if (seconds > 0)
+            _iframeDuration = Duration(milliseconds: (seconds * 1000).round());
         } catch (_) {}
       }
       _savePosition();
@@ -549,11 +985,19 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       emit(state.copyWith(clearResumePrompt: true));
     }
     if (target != null && target.inSeconds > 0) {
-      youtubeIframeController?.seekTo(
-        seconds: target.inSeconds.toDouble(),
-        allowSeekAhead: true,
-      );
-      youtubeIframeController?.playVideo();
+      if (isRumbleIframe) {
+        unawaited(
+          rumbleWebViewController?.runJavaScript(
+            'window.__allPlayerRumble?.seekTo(${target.inSeconds}); window.__allPlayerRumble?.play();',
+          ),
+        );
+      } else {
+        youtubeIframeController?.seekTo(
+          seconds: target.inSeconds.toDouble(),
+          allowSeekAhead: true,
+        );
+        youtubeIframeController?.playVideo();
+      }
     }
   }
 
@@ -588,7 +1032,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     }
 
     final now = DateTime.now();
-    if (!force && now.difference(_lastPositionSave) < _positionSaveInterval) return;
+    if (!force && now.difference(_lastPositionSave) < _positionSaveInterval)
+      return;
     _lastPositionSave = now;
     unawaited(AllPlayerCache.savePosition(key, position, duration));
   }
@@ -601,7 +1046,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   }
 
   Future<void> play() async {
-    if (isIframe) {
+    if (isRumbleIframe) {
+      await rumbleWebViewController?.runJavaScript(
+        'window.__allPlayerRumble?.play();',
+      );
+      emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
+    } else if (isYoutubeIframe) {
       youtubeIframeController?.playVideo();
       emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
     } else {
@@ -615,7 +1065,13 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   }
 
   Future<void> pause() async {
-    if (isIframe) {
+    if (isRumbleIframe) {
+      await rumbleWebViewController?.runJavaScript(
+        'window.__allPlayerRumble?.pause();',
+      );
+      _savePosition(force: true);
+      emit(state.copyWith(playerStatus: AllPlayerStatus.paused));
+    } else if (isYoutubeIframe) {
       youtubeIframeController?.pauseVideo();
       _savePosition(force: true);
       emit(state.copyWith(playerStatus: AllPlayerStatus.paused));
@@ -634,8 +1090,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   }
 
   Future<void> seekTo(Duration moment) async {
-    if (isIframe) {
-       youtubeIframeController?.seekTo(seconds: moment.inSeconds.toDouble());
+    if (isRumbleIframe) {
+      await rumbleWebViewController?.runJavaScript(
+        'window.__allPlayerRumble?.seekTo(${moment.inSeconds});',
+      );
+    } else if (isYoutubeIframe) {
+      youtubeIframeController?.seekTo(seconds: moment.inSeconds.toDouble());
     } else {
       await videoCtr?.seekTo(moment);
     }
@@ -650,19 +1110,20 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   }
 
   Future<void> setVolume(double volume) async {
-    if (isIframe) {
+    if (isRumbleIframe) {
+      await rumbleWebViewController?.runJavaScript(
+        'window.__allPlayerRumble?.setVolume($volume);',
+      );
+    } else if (isYoutubeIframe) {
       if (volume <= 0) {
-         youtubeIframeController?.mute();
+        youtubeIframeController?.mute();
       } else {
-         youtubeIframeController?.unMute();
+        youtubeIframeController?.unMute();
       }
     } else {
       await videoCtr?.setVolume(volume);
     }
-    emit(state.copyWith(
-      volume: volume,
-      isMute: volume <= 0,
-    ));
+    emit(state.copyWith(volume: volume, isMute: volume <= 0));
     _savePrefs(_prefs.copyWith(volume: volume));
   }
 
@@ -681,7 +1142,13 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     } else {
       pickedSpeed = double.tryParse(speed.split('x').first) ?? 1.0;
     }
-    if (isIframe) {
+    if (isRumbleIframe) {
+      unawaited(
+        rumbleWebViewController?.runJavaScript(
+          'window.__allPlayerRumble?.setRate($pickedSpeed);',
+        ),
+      );
+    } else if (isYoutubeIframe) {
       youtubeIframeController?.setPlaybackRate(pickedSpeed);
     } else {
       videoCtr?.setPlaybackSpeed(pickedSpeed);
@@ -709,11 +1176,13 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     final currentPosition = state.videoPosition;
     final currentSpeed = state.playbackSpeed;
 
-    emit(state.copyWith(
-      playerStatus: AllPlayerStatus.loading,
-      currentQuality: target.quality,
-      playingVideoUrl: target.url,
-    ));
+    emit(
+      state.copyWith(
+        playerStatus: AllPlayerStatus.loading,
+        currentQuality: target.quality,
+        playingVideoUrl: target.url,
+      ),
+    );
 
     videoCtr?.removeListener(_videoListener);
     await videoCtr?.dispose();
@@ -738,18 +1207,19 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     final accumulated = state.leftDoubleTapDuration + duration;
 
     seekBackward(Duration(seconds: duration));
-    emit(state.copyWith(
-      isLeftDbTapIconVisible: true,
-      isRightDbTapIconVisible: false,
-      leftDoubleTapDuration: accumulated,
-    ));
+    emit(
+      state.copyWith(
+        isLeftDbTapIconVisible: true,
+        isRightDbTapIconVisible: false,
+        leftDoubleTapDuration: accumulated,
+      ),
+    );
 
     _leftDoubleTapTimer = Timer(const Duration(milliseconds: 600), () {
       if (isClosed) return;
-      emit(state.copyWith(
-        isLeftDbTapIconVisible: false,
-        leftDoubleTapDuration: 0,
-      ));
+      emit(
+        state.copyWith(isLeftDbTapIconVisible: false, leftDoubleTapDuration: 0),
+      );
       if (isVideoPlaying) {
         isShowOverlay(false);
       }
@@ -765,18 +1235,22 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     final accumulated = state.rightDoubleTapDuration + duration;
 
     seekForward(Duration(seconds: duration));
-    emit(state.copyWith(
-      isRightDbTapIconVisible: true,
-      isLeftDbTapIconVisible: false,
-      rightDoubleTapDuration: accumulated,
-    ));
+    emit(
+      state.copyWith(
+        isRightDbTapIconVisible: true,
+        isLeftDbTapIconVisible: false,
+        rightDoubleTapDuration: accumulated,
+      ),
+    );
 
     _rightDoubleTapTimer = Timer(const Duration(milliseconds: 600), () {
       if (isClosed) return;
-      emit(state.copyWith(
-        isRightDbTapIconVisible: false,
-        rightDoubleTapDuration: 0,
-      ));
+      emit(
+        state.copyWith(
+          isRightDbTapIconVisible: false,
+          rightDoubleTapDuration: 0,
+        ),
+      );
       if (isVideoPlaying) {
         isShowOverlay(false);
       }
@@ -906,17 +1380,29 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     required BuildContext context,
   }) {
     if (kIsWeb) {
-      if (HardwareKeyboard.instance.isLogicalKeyPressed(LogicalKeyboardKey.space)) {
+      if (HardwareKeyboard.instance.isLogicalKeyPressed(
+        LogicalKeyboardKey.space,
+      )) {
         togglePlayPause();
-      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(LogicalKeyboardKey.keyM)) {
+      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(
+        LogicalKeyboardKey.keyM,
+      )) {
         toggleVolume();
-      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(LogicalKeyboardKey.arrowLeft)) {
+      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(
+        LogicalKeyboardKey.arrowLeft,
+      )) {
         onLeftDoubleTap();
-      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(LogicalKeyboardKey.arrowRight)) {
+      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(
+        LogicalKeyboardKey.arrowRight,
+      )) {
         onRightDoubleTap();
-      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(LogicalKeyboardKey.keyF)) {
+      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(
+        LogicalKeyboardKey.keyF,
+      )) {
         toggleFullScreen(context);
-      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(LogicalKeyboardKey.escape)) {
+      } else if (HardwareKeyboard.instance.isLogicalKeyPressed(
+        LogicalKeyboardKey.escape,
+      )) {
         if (state.isFullScreen) {
           disableFullScreen(context);
         }
@@ -953,6 +1439,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     _iframeDuration = Duration.zero;
     youtubeIframeController?.close();
     youtubeIframeController = null;
+    rumbleWebViewController = null;
+    _rumbleAllowedEmbedPath = null;
 
     this.playVideoFrom = playVideoFrom;
     this.playerConfig = playerConfig;
@@ -984,6 +1472,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     videoCtr?.removeListener(_videoListener);
     videoCtr?.dispose();
     youtubeIframeController?.close();
+    rumbleWebViewController = null;
     if (playerConfig.wakelockEnabled) {
       unawaited(WakelockPlus.disable().catchError((_) {}));
     }
