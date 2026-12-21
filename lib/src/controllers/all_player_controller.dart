@@ -368,6 +368,24 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     };
   } catch (_) {}
 
+  function isBlockedText(txt) {
+    if (!txt) return false;
+    const t = txt.toLowerCase();
+    return (
+      t.includes('copy debug') ||
+      t.includes('debug info') ||
+      t.includes('copy video url') ||
+      t.includes('copy link') ||
+      t.includes('copy') ||
+      t.includes('نسخ') ||
+      t.includes('تصحيح') ||
+      t.includes('share') ||
+      t.includes('مشاركة') ||
+      t.includes('stats for nerds') ||
+      t.includes('إحصائيات')
+    );
+  }
+
   function isBlockedControl(target) {
     if (!target || !target.closest) return false;
     const el = target.closest(
@@ -375,17 +393,17 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       '.ytp-share-panel, .ytp-title, .ytp-title-link, .ytp-chrome-top, ' +
       '.ytp-watch-later-button, .ytp-copylink-button, .ytp-contextmenu, ' +
       '.ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, ' +
+      '.html5-video-info-panel, .ytp-debug-info, .ytp-sfn, ' +
       '[aria-label*="copy" i], [title*="copy" i], [aria-label*="نسخ" i], ' +
-      '[title*="نسخ" i], [aria-label*="share" i], [aria-label*="مشاركة" i]'
+      '[title*="نسخ" i], [aria-label*="share" i], [aria-label*="مشاركة" i], ' +
+      '[aria-label*="debug" i], [title*="debug" i], [aria-label*="تصحيح" i], ' +
+      '[aria-label*="stats for nerds" i], [title*="stats for nerds" i]'
     );
     if (el) return true;
-    // Also block menu items inside settings whose text is copy/share link.
-    const menuItem = target.closest('.ytp-menuitem');
-    if (menuItem) {
-      const txt = (menuItem.textContent || '').toLowerCase();
-      if (txt.includes('copy') || txt.includes('نسخ') || txt.includes('share') || txt.includes('مشاركة')) {
-        return true;
-      }
+    // Also block menu items inside desktop/mobile settings whose text matches.
+    const menuItem = target.closest('.ytp-menuitem, [role="menuitem"], [role="option"], .ytm-menu-item');
+    if (menuItem && isBlockedText(menuItem.textContent)) {
+      return true;
     }
     return false;
   }
@@ -417,9 +435,13 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     .ytp-chrome-top, .ytp-title, .ytp-title-link,
     .ytp-pause-overlay, .ytp-endscreen-content,
     .ytp-ce-element, .ytp-contextmenu,
+    .html5-video-info-panel, .ytp-debug-info, .ytp-sfn,
     [aria-label*="copy" i], [title*="copy" i],
     [aria-label*="نسخ" i], [title*="نسخ" i],
-    [aria-label*="share" i], [aria-label*="مشاركة" i] {
+    [aria-label*="share" i], [aria-label*="مشاركة" i],
+    [aria-label*="debug" i], [title*="debug" i],
+    [aria-label*="تصحيح" i], [aria-label*="stats for nerds" i],
+    [title*="stats for nerds" i] {
       display: none !important;
       visibility: hidden !important;
       opacity: 0 !important;
@@ -472,10 +494,33 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     }
   };
 
+  function hideBlockedDynamicElements() {
+    try {
+      const items = document.querySelectorAll('.ytp-menuitem, [role="menuitem"], [role="option"], .ytm-menu-item');
+      for (const item of items) {
+        if (isBlockedText(item.textContent)) {
+          item.style.setProperty('display', 'none', 'important');
+          item.style.setProperty('pointer-events', 'none', 'important');
+        }
+      }
+      const dialogs = document.querySelectorAll('[role="dialog"], .ytp-dialog, .ytp-popup, .html5-video-info-panel');
+      for (const d of dialogs) {
+        const txt = (d.textContent || '').toLowerCase();
+        if (txt.includes('copy debug') || txt.includes('debug info') || txt.includes('"afmt"') || txt.includes('docid')) {
+          d.style.setProperty('display', 'none', 'important');
+          d.style.setProperty('visibility', 'hidden', 'important');
+          d.style.setProperty('pointer-events', 'none', 'important');
+        }
+      }
+    } catch (_) {}
+  }
+
   bind(findVideo());
+  hideBlockedDynamicElements();
   const observer = new MutationObserver(function() {
     const v = findVideo();
     if (v) bind(v);
+    hideBlockedDynamicElements();
   });
   if (document.documentElement) {
     observer.observe(document.documentElement, { childList: true, subtree: true });
