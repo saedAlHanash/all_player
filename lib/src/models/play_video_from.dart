@@ -401,10 +401,15 @@ class PlayVideoFrom {
     String? title,
     String? thumbnail,
   }) {
-    final lbryUri = dataSource.odyseeLbryUri ?? dataSource;
+    final uri = Uri.tryParse(dataSource.trim());
+    final hasSignature = uri?.queryParameters.containsKey('signature') == true;
+    final isShortLink = uri?.host.toLowerCase().contains('ody.sh') == true;
+    final normalized = (hasSignature || isShortLink)
+        ? dataSource.trim()
+        : (dataSource.odyseeLbryUri ?? dataSource);
     return PlayVideoFrom._(
       playerType: AllPlayerType.odysee,
-      dataSource: lbryUri,
+      dataSource: normalized,
       formatHint: formatHint,
       closedCaptionFile: closedCaptionFile,
       videoPlayerOptions: videoPlayerOptions,

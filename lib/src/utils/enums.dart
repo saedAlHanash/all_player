@@ -310,7 +310,7 @@ extension VideoPlatformDetector on String {
     if (lower.contains('dailymotion.com') || lower.contains('dai.ly')) {
       return VideoPlatform.dailymotion;
     }
-    if (lower.contains('odysee.com') || lower.startsWith('lbry://')) {
+    if (lower.contains('odysee.com') || lower.contains('ody.sh') || lower.startsWith('lbry://')) {
       return VideoPlatform.odysee;
     }
     if (lower.contains('rumble.com')) {

@@ -184,11 +184,34 @@ class VideoApis {
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
+  static Future<String> _expandOdyseeShortUrl(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.host.toLowerCase().contains('ody.sh')) {
+      return url;
+    }
+    final client = http.Client();
+    try {
+      final request = http.Request('GET', uri)..followRedirects = false;
+      final streamed = await client.send(request);
+      final location = streamed.headers['location'];
+      if (location != null && location.isNotEmpty) {
+        return uri.resolve(location).toString();
+      }
+      return url;
+    } finally {
+      client.close();
+    }
+  }
+
   static Future<List<VideoQalityUrls>?> getOdyseeVideoQualityUrls(
     String urlOrUri, {
     void Function(String thumbnailUrl)? onThumbnail,
   }) async {
-    final lbryUri = urlOrUri.odyseeLbryUri ?? urlOrUri;
+    final expandedUrl = await _expandOdyseeShortUrl(urlOrUri);
+    final lbryUri = expandedUrl.odyseeLbryUri ?? expandedUrl;
+    final parsedInput = Uri.tryParse(expandedUrl.trim());
+    final signature = parsedInput?.queryParameters['signature'];
+    final signatureTs = parsedInput?.queryParameters['signature_ts'];
     try {
       // 1. Resolve claim metadata (thumbnail, resolution, permanent_url).
       final resolveJson = await _odyseeRpc('resolve', {
@@ -217,10 +240,23 @@ class VideoApis {
       final targetUri = claim?['permanent_url']?.toString() ?? lbryUri;
 
       // 2. Request the clean direct streaming URL via `get`.
-      final getJson = await _odyseeRpc('get', {'uri': targetUri});
+      // Forward signature params when provided (required for `c:unlisted` videos).
+      final getParams = <String, dynamic>{
+        'uri': targetUri,
+        if (signature != null && signature.isNotEmpty) 'signature': signature,
+        if (signatureTs != null && signatureTs.isNotEmpty) 'signature_ts': signatureTs,
+      };
+      final getJson = await _odyseeRpc('get', getParams);
       final getError = getJson['error'] as Map<String, dynamic>?;
       if (getError != null) {
-        throw Exception(getError['message'] ?? 'Odysee stream URL unavailable');
+        final msg = getError['message']?.toString() ?? 'Odysee stream URL unavailable';
+        final tags = (value?['tags'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+        if (msg.contains('signature') && tags.contains('c:unlisted')) {
+          throw Exception(
+            'This Odysee video is Unlisted (c:unlisted). Use the full share URL including ?signature=...&signature_ts=...',
+          );
+        }
+        throw Exception(msg);
       }
       final getResult = getJson['result'] as Map<String, dynamic>?;
       final streamingUrl = getResult?['streaming_url']?.toString();

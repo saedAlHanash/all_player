@@ -1156,12 +1156,10 @@ class AllPlayerController extends Cubit<AllPlayerState> {
         );
         return _pickQualityUrl(urls);
       case AllPlayerType.odysee:
-        final lbryUri =
-            playVideoFrom.dataSource?.odyseeLbryUri ??
-            playVideoFrom.dataSource!;
+        final odyseeSource = playVideoFrom.dataSource!;
         final urls = await _cachedStreams(
           () => VideoApis.getOdyseeVideoQualityUrls(
-            lbryUri,
+            odyseeSource,
             onThumbnail: _onThumbnail,
           ),
         );
