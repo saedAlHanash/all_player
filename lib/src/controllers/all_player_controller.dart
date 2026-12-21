@@ -34,6 +34,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   YoutubePlayerController? youtubeIframeController;
   WebViewController? rumbleWebViewController;
   WebViewController? youtubeWebViewController;
+  WebViewController? odyseeWebViewController;
   String? _rumbleAllowedEmbedPath;
 
   Timer? _overlayTimer;
@@ -87,10 +88,14 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   bool get isYoutubeWebView =>
       playVideoFrom.playerType == AllPlayerType.youtubeWebView;
 
+  bool get isOdyseeWebView =>
+      playVideoFrom.playerType == AllPlayerType.odyseeWebView;
+
   bool get isRumbleIframe =>
       playVideoFrom.playerType == AllPlayerType.rumbleIframe;
 
-  bool get isIframe => isYoutubeIframe || isYoutubeWebView || isRumbleIframe;
+  bool get isIframe =>
+      isYoutubeIframe || isYoutubeWebView || isOdyseeWebView || isRumbleIframe;
 
   String? get videoUrl => state.playingVideoUrl ?? playVideoFrom.dataSource;
 
@@ -98,6 +103,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       ? (rumbleWebViewController != null)
       : isYoutubeWebView
       ? (youtubeWebViewController != null)
+      : isOdyseeWebView
+      ? (odyseeWebViewController != null)
       : isYoutubeIframe
       ? (youtubeIframeController != null)
       : (videoCtr?.value.isInitialized ?? false);
@@ -138,6 +145,8 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       await _initRumbleIframe();
     } else if (isYoutubeWebView) {
       await _initYoutubeWebView();
+    } else if (isOdyseeWebView) {
+      await _initOdyseeWebView();
     } else if (isYoutubeIframe) {
       await _initYoutubeIframe();
     } else {
@@ -319,6 +328,223 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       );
       allPlayerLog('YouTube WebView init error: $e');
     }
+  }
+
+  Future<void> _initOdyseeWebView() async {
+    try {
+      if (kIsWeb) {
+        throw UnsupportedError(
+          'Odysee WebView embed is only supported on mobile platforms',
+        );
+      }
+      final rawSource = playVideoFrom.dataSource ?? '';
+      final expanded = await VideoApis.expandOdyseeShortUrl(rawSource);
+      final embedUrl = expanded.odyseeEmbedUrl ?? expanded;
+      final embedUri = Uri.tryParse(embedUrl);
+      if (embedUri == null || embedUrl.isEmpty) {
+        throw Exception('Invalid Odysee URL: $rawSource');
+      }
+
+      final key = _cacheKey;
+      final resumeAt = key != null && playerConfig.resumePlayback
+          ? await AllPlayerCache.position(key)
+          : null;
+      _pendingResumePosition = (resumeAt != null && resumeAt.inSeconds >= 3)
+          ? resumeAt
+          : null;
+
+      final allowedPath = embedUri.path.toLowerCase();
+
+      final controller = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(Colors.black)
+        ..addJavaScriptChannel(
+          'AllPlayerOdysee',
+          onMessageReceived: (message) => _onRumbleJsMessage(message.message),
+        )
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onNavigationRequest: (request) {
+              final url = request.url;
+              final lower = url.toLowerCase();
+              if (lower.startsWith('about:blank') ||
+                  lower.startsWith('data:')) {
+                return NavigationDecision.navigate;
+              }
+              final uri = Uri.tryParse(url);
+              if (uri == null) return NavigationDecision.prevent;
+              final host = uri.host.toLowerCase();
+
+              if (host.contains('odycdn.com') || host.contains('lbry.com')) {
+                return NavigationDecision.navigate;
+              }
+              if (host.contains('odysee.com') &&
+                  uri.path.toLowerCase() == allowedPath) {
+                return NavigationDecision.navigate;
+              }
+              return NavigationDecision.prevent;
+            },
+            onPageFinished: (_) {
+              unawaited(_injectOdyseeWebViewBridge());
+            },
+          ),
+        );
+
+      odyseeWebViewController = controller;
+      if (playerConfig.wakelockEnabled) {
+        unawaited(WakelockPlus.enable().catchError((_) {}));
+      }
+      await controller.loadRequest(embedUri);
+
+      emit(
+        state.copyWith(
+          playerStatus: playerConfig.autoPlay
+              ? AllPlayerStatus.playing
+              : AllPlayerStatus.paused,
+          playingVideoUrl: embedUrl,
+        ),
+      );
+      allPlayerLog('Odysee WebView player initialized: $embedUri');
+    } catch (e) {
+      emit(
+        state.copyWith(
+          playerStatus: AllPlayerStatus.error,
+          errorMessage: e.toString(),
+        ),
+      );
+      allPlayerLog('Odysee WebView init error: $e');
+    }
+  }
+
+  Future<void> _injectOdyseeWebViewBridge() async {
+    final controller = odyseeWebViewController;
+    if (controller == null) return;
+
+    const script = r'''
+(function() {
+  if (window.__allPlayerOdyseeInstalled) return;
+  window.__allPlayerOdyseeInstalled = true;
+
+  window.open = function() { return null; };
+  document.addEventListener('contextmenu', function(e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
+  function clearCopyEvent(e) {
+    try { if (e.clipboardData) e.clipboardData.setData('text/plain', ''); } catch (_) {}
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+  document.addEventListener('copy', clearCopyEvent, true);
+  document.addEventListener('cut', clearCopyEvent, true);
+
+  try {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText = function() { return Promise.resolve(); };
+      navigator.clipboard.write = function() { return Promise.resolve(); };
+    }
+  } catch (_) {}
+
+  ['click', 'auxclick', 'pointerdown', 'mousedown', 'touchend'].forEach(function(evt) {
+    document.addEventListener(evt, function(e) {
+      const el = e.target && e.target.closest
+        ? e.target.closest('a, [target="_blank"], [class*="logo" i], [class*="watermark" i], [aria-label*="odysee" i], [title*="odysee" i], [aria-label*="share" i], [title*="share" i], [aria-label*="copy" i]')
+        : null;
+      if (el) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  });
+
+  const style = document.createElement('style');
+  style.textContent = `
+    html, body {
+      background: #000 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: hidden !important;
+      -webkit-user-select: none !important;
+      user-select: none !important;
+    }
+    a[href*="odysee.com"], a[target="_blank"],
+    [class*="watermark" i], [class*="logo" i],
+    [aria-label*="odysee" i], [title*="odysee" i],
+    [aria-label*="share" i], [title*="share" i] {
+      pointer-events: none !important;
+      opacity: 0 !important;
+    }
+    video {
+      object-fit: contain !important;
+      background: #000 !important;
+    }
+  `;
+  if (document.head) document.head.appendChild(style);
+
+  function findVideo() {
+    return document.querySelector('video');
+  }
+
+  function post(type, v) {
+    try {
+      if (window.AllPlayerOdysee && v) {
+        window.AllPlayerOdysee.postMessage(JSON.stringify({
+          type: type,
+          currentTime: v.currentTime || 0,
+          duration: isFinite(v.duration) ? v.duration : 0
+        }));
+      }
+    } catch (e) {}
+  }
+
+  let boundVideo = null;
+  function bind(v) {
+    if (!v || v === boundVideo) return;
+    boundVideo = v;
+    v.setAttribute('playsinline', '');
+    v.addEventListener('play', function() { post('play', v); });
+    v.addEventListener('pause', function() { post('pause', v); });
+    v.addEventListener('ended', function() { post('ended', v); });
+    v.addEventListener('timeupdate', function() { post('timeupdate', v); });
+    v.addEventListener('loadedmetadata', function() { post('timeupdate', v); });
+  }
+
+  window.__allPlayerOdysee = {
+    play: function() { const v = findVideo(); if (v) v.play(); },
+    pause: function() { const v = findVideo(); if (v) v.pause(); },
+    seekTo: function(sec) { const v = findVideo(); if (v) v.currentTime = sec; },
+    setVolume: function(vol) {
+      const v = findVideo();
+      if (!v) return;
+      v.muted = vol <= 0;
+      v.volume = Math.max(0, Math.min(1, vol));
+    },
+    setRate: function(rate) {
+      const v = findVideo();
+      if (v) v.playbackRate = rate;
+    }
+  };
+
+  bind(findVideo());
+  const observer = new MutationObserver(function() {
+    const v = findVideo();
+    if (v) bind(v);
+  });
+  if (document.documentElement) {
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+})();
+''';
+
+    try {
+      await controller.runJavaScript(script);
+      if (playerConfig.autoPlay) {
+        await controller.runJavaScript('window.__allPlayerOdysee?.play();');
+      }
+    } catch (_) {}
   }
 
   Future<void> _injectYoutubeWebViewBridge() async {
@@ -930,6 +1156,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
           );
         case AllPlayerType.youtubeIframe:
         case AllPlayerType.youtubeWebView:
+        case AllPlayerType.odyseeWebView:
         case AllPlayerType.rumbleIframe:
           return;
       }
@@ -1185,6 +1412,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       case AllPlayerType.file:
       case AllPlayerType.youtubeIframe:
       case AllPlayerType.youtubeWebView:
+      case AllPlayerType.odyseeWebView:
       case AllPlayerType.rumbleIframe:
         return playVideoFrom.dataSource ?? '';
     }
@@ -1329,6 +1557,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
             'window.__allPlayerYoutube?.seekTo(${target.inSeconds}); window.__allPlayerYoutube?.play();',
           ),
         );
+      } else if (isOdyseeWebView) {
+        unawaited(
+          odyseeWebViewController?.runJavaScript(
+            'window.__allPlayerOdysee?.seekTo(${target.inSeconds}); window.__allPlayerOdysee?.play();',
+          ),
+        );
       } else {
         youtubeIframeController?.seekTo(
           seconds: target.inSeconds.toDouble(),
@@ -1394,6 +1628,11 @@ class AllPlayerController extends Cubit<AllPlayerState> {
         'window.__allPlayerYoutube?.play();',
       );
       emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
+    } else if (isOdyseeWebView) {
+      await odyseeWebViewController?.runJavaScript(
+        'window.__allPlayerOdysee?.play();',
+      );
+      emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
     } else if (isYoutubeIframe) {
       youtubeIframeController?.playVideo();
       emit(state.copyWith(playerStatus: AllPlayerStatus.playing));
@@ -1417,6 +1656,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     } else if (isYoutubeWebView) {
       await youtubeWebViewController?.runJavaScript(
         'window.__allPlayerYoutube?.pause();',
+      );
+      _savePosition(force: true);
+      emit(state.copyWith(playerStatus: AllPlayerStatus.paused));
+    } else if (isOdyseeWebView) {
+      await odyseeWebViewController?.runJavaScript(
+        'window.__allPlayerOdysee?.pause();',
       );
       _savePosition(force: true);
       emit(state.copyWith(playerStatus: AllPlayerStatus.paused));
@@ -1447,6 +1692,10 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       await youtubeWebViewController?.runJavaScript(
         'window.__allPlayerYoutube?.seekTo(${moment.inSeconds});',
       );
+    } else if (isOdyseeWebView) {
+      await odyseeWebViewController?.runJavaScript(
+        'window.__allPlayerOdysee?.seekTo(${moment.inSeconds});',
+      );
     } else if (isYoutubeIframe) {
       youtubeIframeController?.seekTo(seconds: moment.inSeconds.toDouble());
     } else {
@@ -1470,6 +1719,10 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     } else if (isYoutubeWebView) {
       await youtubeWebViewController?.runJavaScript(
         'window.__allPlayerYoutube?.setVolume($volume);',
+      );
+    } else if (isOdyseeWebView) {
+      await odyseeWebViewController?.runJavaScript(
+        'window.__allPlayerOdysee?.setVolume($volume);',
       );
     } else if (isYoutubeIframe) {
       if (volume <= 0) {
@@ -1509,6 +1762,12 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       unawaited(
         youtubeWebViewController?.runJavaScript(
           'window.__allPlayerYoutube?.setRate($pickedSpeed);',
+        ),
+      );
+    } else if (isOdyseeWebView) {
+      unawaited(
+        odyseeWebViewController?.runJavaScript(
+          'window.__allPlayerOdysee?.setRate($pickedSpeed);',
         ),
       );
     } else if (isYoutubeIframe) {
@@ -1803,6 +2062,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     youtubeIframeController?.close();
     youtubeIframeController = null;
     youtubeWebViewController = null;
+    odyseeWebViewController = null;
     rumbleWebViewController = null;
     _rumbleAllowedEmbedPath = null;
 
@@ -1837,6 +2097,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     videoCtr?.dispose();
     youtubeIframeController?.close();
     youtubeWebViewController = null;
+    odyseeWebViewController = null;
     rumbleWebViewController = null;
     if (playerConfig.wakelockEnabled) {
       unawaited(WakelockPlus.disable().catchError((_) {}));

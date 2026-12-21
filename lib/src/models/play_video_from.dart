@@ -44,6 +44,7 @@ class PlayVideoFrom {
       case AllPlayerType.dailymotion:
         return 'dailymotion:$id';
       case AllPlayerType.odysee:
+      case AllPlayerType.odyseeWebView:
         return 'odysee:$id';
       case AllPlayerType.rumbleIframe:
         return 'rumble:$id';
@@ -85,6 +86,7 @@ class PlayVideoFrom {
   factory PlayVideoFrom.auto(
     String dataSource, {
     YoutubePlayMode preferYoutubeMode = YoutubePlayMode.iframe,
+    OdyseePlayMode preferOdyseeMode = OdyseePlayMode.player,
     YoutubePlayerParams? youtubeParams,
     bool live = false,
     String? hash,
@@ -153,6 +155,13 @@ class PlayVideoFrom {
           thumbnail: thumbnail,
         );
       case VideoPlatform.odysee:
+        if (preferOdyseeMode.isWebView) {
+          return PlayVideoFrom.odyseeWebView(
+            dataSource,
+            title: title,
+            thumbnail: thumbnail,
+          );
+        }
         return PlayVideoFrom.odysee(
           dataSource,
           formatHint: formatHint,
@@ -414,6 +423,21 @@ class PlayVideoFrom {
       closedCaptionFile: closedCaptionFile,
       videoPlayerOptions: videoPlayerOptions,
       httpHeaders: httpHeaders,
+      title: title,
+      thumbnail: thumbnail,
+    );
+  }
+
+  /// Plays an Odysee video (public, unlisted, or `ody.sh` short link) inside a
+  /// locked WebView using Odysee's official `/$/embed/...` player.
+  factory PlayVideoFrom.odyseeWebView(
+    String dataSource, {
+    String? title,
+    String? thumbnail,
+  }) {
+    return PlayVideoFrom._(
+      playerType: AllPlayerType.odyseeWebView,
+      dataSource: dataSource.trim(),
       title: title,
       thumbnail: thumbnail,
     );

@@ -17,6 +17,7 @@ enum AllPlayerType {
   rumbleIframe,
   dailymotion,
   odysee,
+  odyseeWebView,
   vimeoPrivateVideos,
 }
 
@@ -54,6 +55,16 @@ enum YoutubePlayMode {
   bool get isPlayer => this == player;
 
   bool get isIframe => this == iframe;
+
+  bool get isWebView => this == webview;
+}
+
+enum OdyseePlayMode {
+  player,
+  webview,
+  ;
+
+  bool get isPlayer => this == player;
 
   bool get isWebView => this == webview;
 }
@@ -227,6 +238,34 @@ extension VideoPlatformDetector on String {
     } catch (_) {}
 
     return null;
+  }
+
+  /// Converts an Odysee share/download/embed URL into its clean `/$/embed/...` URL,
+  /// preserving query parameters such as `signature` and `signature_ts`.
+  String? get odyseeEmbedUrl {
+    final trimmed = trim();
+    if (trimmed.isEmpty) return null;
+
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.host.toLowerCase().contains('odysee.com')) {
+      return null;
+    }
+
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segments.isEmpty) return null;
+
+    String embedPath;
+    if (segments.length >= 3 && segments[0] == r'$' && segments[1] == 'embed') {
+      embedPath = uri.path;
+    } else if (segments.length >= 3 &&
+        segments[0] == r'$' &&
+        segments[1] == 'download') {
+      embedPath = r'/$/embed/' + segments.sublist(2).join('/');
+    } else {
+      embedPath = r'/$/embed/' + segments.join('/');
+    }
+
+    return uri.replace(path: embedPath).toString();
   }
 
   /// Extracts a Rumble video or embed ID from a Rumble URL or raw ID.

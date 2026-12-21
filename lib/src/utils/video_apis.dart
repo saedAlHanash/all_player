@@ -184,7 +184,7 @@ class VideoApis {
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
-  static Future<String> _expandOdyseeShortUrl(String url) async {
+  static Future<String> expandOdyseeShortUrl(String url) async {
     final uri = Uri.tryParse(url.trim());
     if (uri == null || !uri.host.toLowerCase().contains('ody.sh')) {
       return url;
@@ -207,7 +207,7 @@ class VideoApis {
     String urlOrUri, {
     void Function(String thumbnailUrl)? onThumbnail,
   }) async {
-    final expandedUrl = await _expandOdyseeShortUrl(urlOrUri);
+    final expandedUrl = await expandOdyseeShortUrl(urlOrUri);
     final lbryUri = expandedUrl.odyseeLbryUri ?? expandedUrl;
     final parsedInput = Uri.tryParse(expandedUrl.trim());
     final signature = parsedInput?.queryParameters['signature'];

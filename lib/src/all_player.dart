@@ -125,13 +125,20 @@ class _AllPlayerState extends State<AllPlayer> {
   Widget _buildIframePlayer(AllPlayerState state) {
     final isRumble = widget.controller.isRumbleIframe;
     final isYoutubeWebView = widget.controller.isYoutubeWebView;
+    final isOdyseeWebView = widget.controller.isOdyseeWebView;
     if (isRumble && widget.controller.rumbleWebViewController == null) {
       return Center(child: _buildLoading());
     }
     if (isYoutubeWebView && widget.controller.youtubeWebViewController == null) {
       return Center(child: _buildLoading());
     }
-    if (!isRumble && !isYoutubeWebView && widget.controller.youtubeIframeController == null) {
+    if (isOdyseeWebView && widget.controller.odyseeWebViewController == null) {
+      return Center(child: _buildLoading());
+    }
+    if (!isRumble &&
+        !isYoutubeWebView &&
+        !isOdyseeWebView &&
+        widget.controller.youtubeIframeController == null) {
       return Center(child: _buildLoading());
     }
     final resumePos = state.resumePromptPosition;
@@ -151,10 +158,14 @@ class _AllPlayerState extends State<AllPlayer> {
                         ? WebViewWidget(
                             controller: widget.controller.youtubeWebViewController!,
                           )
-                        : YoutubePlayer(
-                            controller: widget.controller.youtubeIframeController!,
-                            aspectRatio: widget.videoAspectRatio,
-                          ),
+                        : isOdyseeWebView
+                            ? WebViewWidget(
+                                controller: widget.controller.odyseeWebViewController!,
+                              )
+                            : YoutubePlayer(
+                                controller: widget.controller.youtubeIframeController!,
+                                aspectRatio: widget.videoAspectRatio,
+                              ),
               ),
               Positioned(
                 right: 12,
