@@ -996,7 +996,15 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       case AllPlayerType.youtube:
       case AllPlayerType.vimeo:
       case AllPlayerType.dailymotion:
+        return const {};
       case AllPlayerType.odysee:
+        // Unlisted Odysee streams (`ody.sh` or `?signature=...`) resolve to
+        // `secure.odycdn.com`, which requires `Referer: https://odysee.com/`.
+        // Plain public Odysee links stay on `player.odycdn.com` and keep byte caching.
+        final src = (playVideoFrom.dataSource ?? '').toLowerCase();
+        if (src.contains('ody.sh') || src.contains('signature=')) {
+          return const {'Referer': 'https://odysee.com/'};
+        }
         return const {};
       default:
         return playVideoFrom.httpHeaders;
@@ -1157,12 +1165,21 @@ class AllPlayerController extends Cubit<AllPlayerState> {
         return _pickQualityUrl(urls);
       case AllPlayerType.odysee:
         final odyseeSource = playVideoFrom.dataSource!;
-        final urls = await _cachedStreams(
-          () => VideoApis.getOdyseeVideoQualityUrls(
-            odyseeSource,
-            onThumbnail: _onThumbnail,
-          ),
-        );
+        final lowerSource = odyseeSource.toLowerCase();
+        final isUnlistedSource =
+            lowerSource.contains('ody.sh') || lowerSource.contains('signature=');
+        final urls = isUnlistedSource
+            ? (await VideoApis.getOdyseeVideoQualityUrls(
+                    odyseeSource,
+                    onThumbnail: _onThumbnail,
+                  ) ??
+                  const <VideoQalityUrls>[])
+            : await _cachedStreams(
+                () => VideoApis.getOdyseeVideoQualityUrls(
+                  odyseeSource,
+                  onThumbnail: _onThumbnail,
+                ),
+              );
         return _pickQualityUrl(urls);
       case AllPlayerType.asset:
       case AllPlayerType.file:
