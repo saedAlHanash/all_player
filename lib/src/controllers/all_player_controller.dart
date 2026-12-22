@@ -9,6 +9,7 @@ import 'package:universal_html/html.dart' as uni_html;
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 import 'package:youtube_player_flutter/youtube_player_flutter.dart'
     hide NavigationDecision;
 
@@ -240,6 +241,19 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     }
   }
 
+  WebViewController _createWebViewController() {
+    final PlatformWebViewControllerCreationParams params;
+    if (WebViewPlatform.instance is WebKitWebViewPlatform) {
+      params = WebKitWebViewControllerCreationParams(
+        allowsInlineMediaPlayback: true,
+        mediaTypesRequiringUserAction: const <PlaybackMediaTypes>{},
+      );
+    } else {
+      params = const PlatformWebViewControllerCreationParams();
+    }
+    return WebViewController.fromPlatformCreationParams(params);
+  }
+
   Future<void> _initYoutubeWebView() async {
     try {
       if (kIsWeb) {
@@ -265,7 +279,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
 
       final allowedPath = embedUri.path.toLowerCase();
 
-      final controller = WebViewController()
+      final controller = _createWebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(Colors.black)
         ..addJavaScriptChannel(
@@ -355,7 +369,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
 
       final allowedPath = embedUri.path.toLowerCase();
 
-      final controller = WebViewController()
+      final controller = _createWebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(Colors.black)
         ..addJavaScriptChannel(
@@ -447,7 +461,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     }
   } catch (_) {}
 
-  ['click', 'auxclick', 'pointerdown', 'mousedown', 'touchend'].forEach(function(evt) {
+  ['click', 'auxclick', 'pointerdown', 'mousedown'].forEach(function(evt) {
     document.addEventListener(evt, function(e) {
       const el = e.target && e.target.closest
         ? e.target.closest('a, [target="_blank"], [class*="logo" i], [class*="watermark" i], [aria-label*="odysee" i], [title*="odysee" i], [aria-label*="share" i], [title*="share" i], [aria-label*="copy" i]')
@@ -634,7 +648,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
     return false;
   }
 
-  ['click', 'auxclick', 'pointerdown', 'mousedown', 'touchend'].forEach(function(evt) {
+  ['click', 'auxclick', 'pointerdown', 'mousedown'].forEach(function(evt) {
     document.addEventListener(evt, function(e) {
       if (isBlockedControl(e.target)) {
         e.preventDefault();
@@ -788,7 +802,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       final allowedId = rawUrl.rumbleVideoId?.toLowerCase();
       _rumbleAllowedEmbedPath = allowedPath.startsWith('/embed/') ? allowedPath : null;
 
-      final controller = WebViewController()
+      final controller = _createWebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(Colors.black)
         ..addJavaScriptChannel(
@@ -978,7 +992,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
   }
 
   // Prevent logo / brand / link clicks from navigating or triggering overlays.
-  ['click', 'auxclick', 'pointerdown', 'mousedown', 'touchend'].forEach(function(evt) {
+  ['click', 'auxclick', 'pointerdown', 'mousedown'].forEach(function(evt) {
     document.addEventListener(evt, function(e) {
       if (isBlockedControl(e.target)) {
         e.preventDefault();
