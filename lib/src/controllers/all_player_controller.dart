@@ -1811,6 +1811,7 @@ class AllPlayerController extends Cubit<AllPlayerState> {
 
     final currentPosition = state.videoPosition;
     final currentSpeed = state.playbackSpeed;
+    final oldCtr = videoCtr;
 
     emit(
       state.copyWith(
@@ -1820,15 +1821,37 @@ class AllPlayerController extends Cubit<AllPlayerState> {
       ),
     );
 
-    videoCtr?.removeListener(_videoListener);
-    await videoCtr?.dispose();
+    oldCtr?.removeListener(_videoListener);
 
-    videoCtr = _createNetworkController(target.url, quality: target.quality);
-    await _initializeWithFallback(target.url, quality: target.quality);
-    videoCtr?.addListener(_videoListener);
-    await videoCtr?.seekTo(currentPosition);
+    var newCtr = _createNetworkController(target.url, quality: target.quality);
+    try {
+      await newCtr.initialize();
+    } catch (e) {
+      if (!_proxied) {
+        oldCtr?.addListener(_videoListener);
+        rethrow;
+      }
+      allPlayerLog('video cache proxy failed, using the direct url: $e');
+      await newCtr.dispose();
+      newCtr = _createNetworkController(
+        target.url,
+        quality: target.quality,
+        useCache: false,
+      );
+      await newCtr.initialize();
+    }
+
+    videoCtr = newCtr;
+    newCtr.addListener(_videoListener);
+    await newCtr.seekTo(currentPosition);
     setVideoPlayback(currentSpeed);
     await play();
+
+    if (oldCtr != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        oldCtr.dispose();
+      });
+    }
 
     _savePrefs(_prefs.copyWith(quality: target.quality));
     onVideoQualityChanged?.call();

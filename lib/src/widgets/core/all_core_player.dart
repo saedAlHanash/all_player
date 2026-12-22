@@ -40,7 +40,10 @@ class _AllCoreVideoPlayerState extends State<_AllCoreVideoPlayer> {
           Center(
             child: AspectRatio(
               aspectRatio: widget.videoAspectRatio,
-              child: VideoPlayer(widget.videoPlayerCtr),
+              child: VideoPlayer(
+                widget.videoPlayerCtr,
+                key: ObjectKey(widget.videoPlayerCtr),
+              ),
             ),
           ),
           BlocBuilder<AllPlayerController, AllPlayerState>(
